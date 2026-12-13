@@ -105,6 +105,18 @@ Configure a standard `stdio` MCP server using:
 
 ---
 
+## Documentation
+
+| Page | What is in it |
+| --- | --- |
+| [Tool reference](docs/TOOLS.md) | All 47 tools, grouped by workflow stage with defaults and limits |
+| [Recipes](docs/RECIPES.md) | Headless vs. live workflows, preview loops, >5k summarization, visual audits |
+| [How it works](docs/ARCHITECTURE.md) | Architecture, COM STA & UNO isolation, security boundaries, layout |
+| [Errors and gotchas](docs/GOTCHAS.md) | All 17 `error.code` types and Office/LibreOffice behaviors worth knowing |
+| [Example prompts](examples/example_prompts.md) | Ready-to-run prompts across Word, Excel, PowerPoint, Writer, Calc, and Impress |
+
+---
+
 ## Example Prompts
 
 - *"Open `Quarterly_Report.docx` in the background, turn on Track Changes, add a review comment on paragraph 2, and save as `Quarterly_Reviewed.docx`."*
