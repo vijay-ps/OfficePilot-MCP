@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from office_mcp.adapters.lo_adapters import CalcAdapter, ImpressAdapter
-from office_mcp.adapters.lo_features import calc_conditional_format, impress_effects, impress_render
+from office_mcp.adapters.lo_features import calc_conditional_format, calc_pivot, impress_effects, impress_render
 from office_mcp.capabilities import get_app_capabilities
 from office_mcp.contracts import AppName, Suite, OfficeOperationError
 
@@ -61,3 +61,9 @@ def test_capabilities_match_adapter_methods(app, operations):
         assert operation in capabilities['supported_operations']
         assert operation not in capabilities['unsupported_operations']
         assert callable(getattr(adapter, operation))
+
+
+def test_calc_pivot_rejects_active_record_changes():
+    doc = SimpleNamespace(RecordChanges=True)
+    res = calc_pivot(doc, dict(source_sheet='Sheet1', source_range='A1:B4', dest_sheet='PivotOut', dest_cell='A3', row_fields=['A'], data_field='B', agg_func='sum', table_name='T1'))
+    assert res['error_code'] == 'USER_ACTION_REQUIRED'

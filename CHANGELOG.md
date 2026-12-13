@@ -1,5 +1,11 @@
 # Changelog
 
+## `0.5.0`
+
+- **Official MCP Registry Support (`server.json`):** Added `server.json` (`io.github.vijay-ps/office-suite-mcp`), `.github/workflows/publish-mcp.yml`, and the PyPI ownership verification marker in `README.md`.
+- **LibreOffice Parity & Diagnostics:** Added explicit `USER_ACTION_REQUIRED` guard when attempting `create_pivot_table` while Calc `RecordChanges` is active, removed duplicate service handlers in `server.py`, and updated Calc/Impress `capabilities.py` notes to match verified UNO behavior (`RecordChanges`, guarded `XUndoManager`, session-stable IDs).
+- **Live Slide Showcase (`docs/assets/slide_showcase.png`):** Added visual showcase in `README.md` rendered directly from live PowerPoint exports.
+
 ## `0.4.1`
 
 - Aligned PyPI distribution metadata to `office-suite-mcp` (`office-suite-mcp` and `office-mcp` CLI entrypoints) with matching trusted-publishing release workflow checks.

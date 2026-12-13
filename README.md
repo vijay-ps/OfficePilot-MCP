@@ -16,6 +16,8 @@ Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOf
 > Word report, add a chart to my Impress deck, and run a visual check before saving.
 ```
 
+![Office Suite MCP live PowerPoint presentation showcase](docs/assets/slide_showcase.png)
+
 ---
 
 ## Supported Applications & Parity
@@ -144,7 +146,7 @@ Configure a standard `stdio` MCP server using:
 | [How it works](docs/ARCHITECTURE.md) | Architecture, COM STA & UNO isolation, security boundaries, layout |
 | [Errors and gotchas](docs/GOTCHAS.md) | All 17 `error.code` types and Office/LibreOffice behaviors worth knowing |
 | [Example prompts](examples/example_prompts.md) | Ready-to-run prompts across Word, Excel, PowerPoint, Writer, Calc, and Impress |
-| [Changelog](CHANGELOG.md) | Release notes (`0.1.0` – `0.4.1`) |
+| [Changelog](CHANGELOG.md) | Release notes (`0.1.0` – `0.5.0`) |
 
 ---
 
@@ -191,3 +193,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 ## License
 
 [MIT](LICENSE)
+
+<!-- mcp-name: io.github.vijay-ps/office-suite-mcp -->

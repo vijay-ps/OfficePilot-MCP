@@ -172,7 +172,7 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
         ]
         base_lo["supported_operations"] += ["manage_comments_and_changes", "create_pivot_table", "add_conditional_formatting"]
         base_lo["unsupported_operations"] = ["inspect_dialog"]
-        base_lo["notes"].append("Calc comments support list/add; toggling change recording is unsupported. Safe undo is unavailable for comments, conditional formatting and pivots.")
+        base_lo["notes"].append("Calc supports list/add comments, toggle_track_changes, conditional formatting, and DataPilot pivots (when Change Recording is off); undo_last uses guarded XUndoManager contexts when undoable.")
     elif app == AppName.IMPRESS:
         base_lo["supported_operations"] = [
             "inspect_target",
@@ -195,5 +195,5 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
         ]
         base_lo["supported_operations"] += ["set_slide_effects", "audit_slide_visuals"]
         base_lo["unsupported_operations"] = ["inspect_dialog"]
-        base_lo["notes"].append("Impress slide IDs are 1-based positions; shape IDs are 0-based positions. Re-list after structural edits. Safe undo is unavailable for effects.")
+        base_lo["notes"].append("Impress slide and shape IDs stay stable within the active UNO worker session; set_slide_effects refuses undo_last when native undo is unavailable.")
     return base_lo

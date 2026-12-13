@@ -129,8 +129,13 @@ def calc_conditional_format(doc, req):
 
 
 def calc_pivot(doc, req):
+    if getattr(doc, "RecordChanges", False):
+        return {
+            "ok": False,
+            "error_code": "USER_ACTION_REQUIRED",
+            "message": "LibreOffice Calc cannot create a PivotTable while Change Recording is active; disable track changes first.",
+        }
     import uno
-
     sheets = doc.getSheets()
     source = sheets.getByName(req["source_sheet"]).getCellRangeByName(req["source_range"])
     dest = sheets.getByName(req["dest_sheet"])
