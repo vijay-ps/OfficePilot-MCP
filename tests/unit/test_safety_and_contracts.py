@@ -29,7 +29,14 @@ def test_path_policy_allows_and_blocks(tmp_path: Path) -> None:
         policy.validate_local_path(str(outside / "evil.docx"))
     assert exc.value.code == ErrorCode.PATH_NOT_ALLOWED
 
-    for bad in ("https://example.com/a.docx", r"\\server\share\a.docx", str(allowed / ".." / "outside" / "a.docx")):
+    for bad in (
+        "https://example.com/a.docx",
+        r"\\server\share\a.docx",
+        str(allowed / ".." / "outside" / "a.docx"),
+        str(allowed / "a.docx:ads_stream"),
+        str(allowed / "CON.docx"),
+        str(allowed),
+    ):
         with pytest.raises(OfficeOperationError) as exc2:
             policy.validate_local_path(bad)
         assert exc2.value.code == ErrorCode.PATH_NOT_ALLOWED

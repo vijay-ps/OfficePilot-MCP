@@ -349,7 +349,7 @@ class ExcelAdapter:
                             ) from exc
                         cell.Value = dt
                     else:
-                        if isinstance(val, str) and val.startswith("="):
+                        if isinstance(val, str) and val.startswith(("=", "@")):
                             cell.NumberFormat = "@"
                         cell.Value = val
             return {

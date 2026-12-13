@@ -31,13 +31,22 @@ def configure_stderr_logging() -> logging.Logger:
     return logger
 
 
+_RESERVED_WIN_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def default_allowed_dirs() -> list[Path]:
     env_dirs = os.environ.get("OFFICE_MCP_ALLOWED_DIRS", "").strip()
     if env_dirs:
         return [Path(p.strip()).resolve() for p in env_dirs.split(";") if p.strip()]
-    docs_dir = (Path.home() / "Documents").resolve()
+    dirs = [(Path.home() / "Documents").resolve()]
     test_docs = (Path.cwd() / "test_docs").resolve()
-    return [docs_dir, test_docs]
+    if test_docs.is_dir():
+        dirs.append(test_docs)
+    return dirs
 
 
 class PathPolicy:
@@ -58,17 +67,28 @@ class PathPolicy:
         if _URL_SCHEME_RE.match(cleaned) and not (len(cleaned) >= 2 and cleaned[1] == ":"):
             raise OfficeOperationError(ErrorCode.PATH_NOT_ALLOWED, f"URL schemes are not permitted: {raw_path}")
 
+        # Reject alternate data streams (colons beyond Windows drive prefix like C:\)
+        tail = cleaned[2:] if (len(cleaned) >= 2 and cleaned[1] == ":") else cleaned
+        if ":" in tail:
+            raise OfficeOperationError(ErrorCode.PATH_NOT_ALLOWED, f"Alternate data streams or colons are not permitted: {raw_path}")
+
         if ".." in Path(cleaned).parts:
             raise OfficeOperationError(ErrorCode.PATH_NOT_ALLOWED, f"Parent traversal ('..') is not permitted: {raw_path}")
 
+        if Path(cleaned).stem.upper() in _RESERVED_WIN_NAMES:
+            raise OfficeOperationError(ErrorCode.PATH_NOT_ALLOWED, f"Reserved device name is not permitted: {raw_path}")
+
         resolved = Path(cleaned).resolve()
-        if not any(resolved == base or resolved.is_relative_to(base) for base in self.allowed_dirs):
+        if not any(resolved != base and resolved.is_relative_to(base) for base in self.allowed_dirs):
             allowed_str = "; ".join(str(d) for d in self.allowed_dirs)
             raise OfficeOperationError(
                 ErrorCode.PATH_NOT_ALLOWED,
-                f"Path '{resolved}' is outside permitted folders ({allowed_str}).",
+                f"Path '{resolved}' must be a file inside permitted folders ({allowed_str}).",
                 recovery_hint="Move the file into Documents or configure OFFICE_MCP_ALLOWED_DIRS.",
             )
+
+        if resolved.is_dir():
+            raise OfficeOperationError(ErrorCode.PATH_NOT_ALLOWED, f"Expected a file path, got directory: {resolved}")
 
         if must_exist and not resolved.exists():
             raise OfficeOperationError(ErrorCode.PATH_NOT_ALLOWED, f"File does not exist: {resolved}")
