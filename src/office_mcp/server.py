@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -20,10 +21,13 @@ from office_mcp.adapters.mso_powerpoint import PowerPointAdapter
 from office_mcp.adapters.mso_word import WordAdapter
 from office_mcp.builtin_assets import discover_builtin_templates, discover_installed_fonts, resolve_builtin_template
 from office_mcp.capabilities import get_app_capabilities
+from office_mcp.cli_tools import build_client_config, collect_doctor_report
 from office_mcp.contracts import (
     AppName,
     ApplyBuiltinTemplateInput,
+    AuditPageLayoutInput,
     AuditSlideVisualsInput,
+    AuditWorkbookInput,
     ChangeSetIdInput,
     CheckCompatibilityInput,
     CloseTargetInput,
@@ -33,6 +37,7 @@ from office_mcp.contracts import (
     EditSlideTextInput,
     EditTableInput,
     ErrorCode,
+    FillTemplateInput,
     FormatRangeInput,
     FormatShapeInput,
     FormatTextInput,
@@ -43,6 +48,7 @@ from office_mcp.contracts import (
     InsertTableInput,
     InsertTextInput,
     InspectTargetInput,
+    InspectTemplateSlotsInput,
     ListBuiltinTemplatesInput,
     ListSlidesInput,
     ListTargetsInput,
@@ -408,6 +414,8 @@ class OfficeMCPService:
             style=p.style,
             list_type=p.list_type,
             page_break_before=p.page_break_before,
+            hyperlink_url=p.hyperlink_url,
+            refresh_fields=p.refresh_fields,
         )
 
     def format_text(self, p: FormatTextInput) -> dict[str, Any]:
@@ -541,9 +549,12 @@ class OfficeMCPService:
             a1_range=p.range,
             bold=p.bold,
             italic=p.italic,
+            font_size=p.font_size,
             fill_hex=p.fill_hex,
             font_color_hex=p.font_color_hex,
             number_format=p.number_format,
+            wrap_text=p.wrap_text,
+            autofit=p.autofit,
         )
 
     def manage_sheet(self, p: ManageSheetInput) -> dict[str, Any]:
@@ -557,6 +568,7 @@ class OfficeMCPService:
             operation=p.operation,
             sheet=p.sheet,
             new_name=p.new_name,
+            freeze_cell=p.freeze_cell,
         )
 
     def sort_filter_range(self, p: SortFilterRangeInput) -> dict[str, Any]:
@@ -662,6 +674,10 @@ class OfficeMCPService:
             font_size=p.font_size,
             fill_hex=p.fill_hex,
             font_color_hex=p.font_color_hex,
+            left_pt=p.left_pt,
+            top_pt=p.top_pt,
+            width_pt=p.width_pt,
+            height_pt=p.height_pt,
         )
 
     def insert_slide_image(self, p: InsertSlideImageInput) -> dict[str, Any]:
@@ -744,6 +760,7 @@ class OfficeMCPService:
             operation=p.operation,
             text=p.text,
             paragraph_index=p.paragraph_index,
+            revision_index=p.revision_index,
             sheet=p.sheet,
             cell=p.cell,
             track_changes_enabled=p.track_changes_enabled,
@@ -813,6 +830,52 @@ class OfficeMCPService:
             output_dir=str(probe.parent),
         )
 
+    def inspect_template_slots(self, p: InspectTemplateSlotsInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "inspect_template_slots",
+            p.target_id,
+            (AppName.WORD, AppName.EXCEL, AppName.POWERPOINT, AppName.WRITER, AppName.CALC, AppName.IMPRESS),
+            "inspect_template_slots",
+            "template_slots",
+            None,
+        )
+
+    def fill_template(self, p: FillTemplateInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "fill_template",
+            p.target_id,
+            (AppName.WORD, AppName.EXCEL, AppName.POWERPOINT, AppName.WRITER, AppName.CALC, AppName.IMPRESS),
+            "fill_template",
+            "document",
+            p.expected_fingerprint,
+            values=p.values,
+            preserve_unmatched=p.preserve_unmatched,
+        )
+
+    def audit_workbook(self, p: AuditWorkbookInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "audit_workbook",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "audit_workbook",
+            p.sheet or "workbook",
+            None,
+            sheet=p.sheet,
+        )
+
+    def audit_page_layout(self, p: AuditPageLayoutInput) -> dict[str, Any]:
+        probe = self.path_policy.validate_local_path(str(Path(p.output_dir) / "probe.png"))
+        return self._call_app_method(
+            "audit_page_layout",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER, AppName.EXCEL, AppName.CALC),
+            "audit_page_layout",
+            "page_layout",
+            None,
+            output_dir=str(probe.parent),
+            max_pages=p.max_pages,
+        )
+
     # --- Preview, Compatibility, Workflows & History ---
 
     def _dispatch_by_name(self, tool_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
@@ -845,6 +908,10 @@ class OfficeMCPService:
             "create_pivot_table": (CreatePivotTableInput, self.create_pivot_table),
             "set_slide_effects": (SlideEffectsInput, self.set_slide_effects),
             "audit_slide_visuals": (AuditSlideVisualsInput, self.audit_slide_visuals),
+            "inspect_template_slots": (InspectTemplateSlotsInput, self.inspect_template_slots),
+            "fill_template": (FillTemplateInput, self.fill_template),
+            "audit_workbook": (AuditWorkbookInput, self.audit_workbook),
+            "audit_page_layout": (AuditPageLayoutInput, self.audit_page_layout),
             "save_target": (TargetOnlyInput, self.save_target),
             "undo_last": (TargetOnlyInput, self.undo_last),
         }
@@ -1073,7 +1140,7 @@ def replace_text(params: ReplaceTextInput) -> str:
 
 @mcp.tool(name="insert_text", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def insert_text(params: InsertTextInput) -> str:
-    """Insert text at an explicit anchor (selection, paragraph, heading, document_end, header, footer)."""
+    """Insert text (and optional hyperlinks or TOC/field refreshes) at an explicit anchor in Word or Writer."""
     return _json(_service.insert_text(params))
 
 
@@ -1115,13 +1182,13 @@ def write_range(params: WriteRangeInput) -> str:
 
 @mcp.tool(name="format_range", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def format_range(params: FormatRangeInput) -> str:
-    """Apply number formatting, font styles, or cell fills to an Excel or Calc range."""
+    """Apply number formatting, font styles, fills, wrapping, or AutoFit to an Excel or Calc range (with snapshot undo on Excel)."""
     return _json(_service.format_range(params))
 
 
 @mcp.tool(name="manage_sheet", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
 def manage_sheet(params: ManageSheetInput) -> str:
-    """List, add, rename, or delete worksheets in Excel or Calc."""
+    """List, add, rename, delete, or freeze/unfreeze panes on worksheets in Excel or Calc."""
     return _json(_service.manage_sheet(params))
 
 
@@ -1163,7 +1230,7 @@ def edit_slide_text(params: EditSlideTextInput) -> str:
 
 @mcp.tool(name="format_shape", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def format_shape(params: FormatShapeInput) -> str:
-    """Format fill or text properties of a specific slide shape."""
+    """Format fill, text properties, or bounding-box coordinates/size of a specific slide shape."""
     return _json(_service.format_shape(params))
 
 
@@ -1199,7 +1266,7 @@ def summarize_range(params: SummarizeRangeInput) -> str:
 
 @mcp.tool(name="manage_comments_and_changes", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def manage_comments_and_changes(params: ManageCommentsInput) -> str:
-    """List or add comments in Word/Writer/Excel, or toggle Track Changes in Word/Writer."""
+    """List/add comments, toggle Track Changes, or accept/reject revisions in Word, Writer, Excel, or Calc."""
     return _json(_service.manage_comments_and_changes(params))
 
 
@@ -1223,8 +1290,32 @@ def set_slide_effects(params: SlideEffectsInput) -> str:
 
 @mcp.tool(name="audit_slide_visuals", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def audit_slide_visuals(params: AuditSlideVisualsInput) -> str:
-    """Export rendered slide PNGs into a permitted folder and inspect contrast, clipping, and shape overlaps."""
+    """Export rendered slide PNGs into a permitted folder and inspect contrast, clipping, overlaps, and auto-fix coordinates."""
     return _json(_service.audit_slide_visuals(params))
+
+
+@mcp.tool(name="inspect_template_slots", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def inspect_template_slots(params: InspectTemplateSlotsInput) -> str:
+    """Discover {{slot}} placeholders, Word ContentControls, and Excel/Calc NamedRanges in an open document."""
+    return _json(_service.inspect_template_slots(params))
+
+
+@mcp.tool(name="fill_template", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def fill_template(params: FillTemplateInput) -> str:
+    """Fill {{slot}} placeholders, ContentControls, and scalar NamedRanges while preserving template styling and formulas."""
+    return _json(_service.fill_template(params))
+
+
+@mcp.tool(name="audit_workbook", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def audit_workbook(params: AuditWorkbookInput) -> str:
+    """Audit Excel or Calc sheets for formula errors, narrow ### clipping, missing headers, and hardcoded formula-column overrides."""
+    return _json(_service.audit_workbook(params))
+
+
+@mcp.tool(name="audit_page_layout", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def audit_page_layout(params: AuditPageLayoutInput) -> str:
+    """Export rendered PDF pages to PNGs and detect overflowing Word tables, Excel page splits, or blank/low-contrast pages."""
+    return _json(_service.audit_page_layout(params))
 
 
 @mcp.tool(name="prepare_changes", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
@@ -1275,8 +1366,127 @@ def recover_task(params: RecoverTaskInput) -> str:
     return _json(_service.recover_task(params))
 
 
+@mcp.prompt(
+    name="exec_weekly_report",
+    description="Create a coordinated weekly status memo and executive slide deck from an open Excel or Calc workbook.",
+)
+def prompt_exec_weekly_report(workbook_path: str, output_dir: str = "") -> str:
+    return (
+        f"1. Inspect or open '{workbook_path}' (headless by default unless visible editing is requested) and run summarize_range + audit_workbook.\n"
+        "2. Draft a concise Word/Writer summary using list_builtin_templates / inbuilt styles, populate metrics with run_workflow_plan, and run audit_page_layout.\n"
+        f"3. Build a presentation using inbuilt .thmx themes and native charts (insert_slide_chart), then run audit_slide_visuals into '{output_dir or 'Documents\\previews'}' and fix any suggested_fixes via format_shape."
+    )
+
+
+@mcp.prompt(
+    name="financial_model_audit",
+    description="Audit an open Excel or Calc financial model for broken formulas, hardcoded overrides, and ### column truncation.",
+)
+def prompt_financial_model_audit(target_id: str) -> str:
+    return (
+        f"Run audit_workbook(target_id='{target_id}') and inspect every issue:\n"
+        "- Report formula_error, hardcoded_in_formula_column, missing_header, and narrow_column_clipping items.\n"
+        "- Run format_range(..., autofit=True) cleanly on affected ranges and freeze_panes on header rows if requested."
+    )
+
+
+@mcp.prompt(
+    name="fill_company_template",
+    description="Inspect {{slots}}, Word ContentControls, or NamedRanges in a branded template and fill them without disturbing layout.",
+)
+def prompt_fill_company_template(target_id: str) -> str:
+    return (
+        f"1. Call inspect_template_slots(target_id='{target_id}') to list all slots and current values.\n"
+        "2. Confirm any missing fields with the user, then apply fill_template with preserve_unmatched=True.\n"
+        "3. Run audit_page_layout (Word/Writer/Excel/Calc) or audit_slide_visuals (PowerPoint/Impress) to verify zero overflow or clipping."
+    )
+
+
+@mcp.prompt(
+    name="deck_restyler_and_audit",
+    description="Apply a built-in Office theme (.thmx) to a presentation and automatically fix out-of-bounds or overlapping shapes.",
+)
+def prompt_deck_restyler_and_audit(target_id: str, theme_name: str = "Ion Boardroom") -> str:
+    return (
+        f"1. Call list_builtin_templates(target_id='{target_id}') and apply_builtin_template(target_id='{target_id}', template_name='{theme_name}').\n"
+        "2. Run audit_slide_visuals on all slides.\n"
+        "3. For every item in suggested_fixes, apply format_shape with the recommended left_pt/top_pt/width_pt/height_pt coordinates and re-run audit_slide_visuals to verify clean layout."
+    )
+
+
+@mcp.prompt(
+    name="cross_suite_transfer",
+    description="Transfer live tables, summaries, and charts across Microsoft Office and LibreOffice with compatibility and recovery guards.",
+)
+def prompt_cross_suite_transfer() -> str:
+    return (
+        "1. Call list_targets() to bind source and destination documents.\n"
+        "2. Call check_compatibility before copying formulas, tables, or charts across Microsoft and LibreOffice.\n"
+        "3. Execute dependent steps via run_workflow_plan with source_region freshness verification, and inspect recover_task if any step fails."
+    )
+
+
+@mcp.resource(
+    "officepilot://capabilities",
+    mime_type="application/json",
+    description="Full capability matrix across Word, Excel, PowerPoint, Writer, Calc, and Impress.",
+)
+def resource_capabilities() -> str:
+    matrix = {
+        suite.value: {
+            app.value: get_app_capabilities(suite, app)
+            for app in (
+                (AppName.WORD, AppName.EXCEL, AppName.POWERPOINT)
+                if suite == Suite.MICROSOFT
+                else (AppName.WRITER, AppName.CALC, AppName.IMPRESS)
+            )
+        }
+        for suite in (Suite.MICROSOFT, Suite.LIBREOFFICE)
+    }
+    return json.dumps(matrix, indent=2)
+
+
+@mcp.resource(
+    "officepilot://safety-policy",
+    mime_type="application/json",
+    description="Summary of OfficePilot MCP path allowlists, target binding, undo safeguards, and local privacy boundaries.",
+)
+def resource_safety_policy() -> str:
+    return json.dumps(
+        {
+            "transport": "local stdio only (LibreOffice UNO restricted to 127.0.0.1 loopback)",
+            "allowed_dirs": [str(p) for p in _service.path_policy.allowed_dirs],
+            "protected_view_policy": "Read-only; mutations fail with PROTECTED_VIEW until saved as an editable copy via save_as.",
+            "dialog_policy": "Read-only modal inspection via inspect_dialog; never auto-clicks security or warning dialogs.",
+            "undo_policy": "Uses native UndoRecord/XUndoManager or pre-mutation snapshots and refuses rollback with UNDO_UNAVAILABLE if user edits intervened.",
+        },
+        indent=2,
+    )
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="OfficePilot MCP local stdio server for Windows.")
+    subcmd = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in ("doctor", "init") else None
+    if subcmd == "doctor":
+        p_doc = argparse.ArgumentParser(prog="officepilot-mcp doctor", description="Inspect installed Office suites, LibreOffice UNO status, and allowed folders.")
+        p_doc.parse_args(sys.argv[2:])
+        print(json.dumps(collect_doctor_report(), indent=2))
+        return
+    if subcmd == "init":
+        p_init = argparse.ArgumentParser(prog="officepilot-mcp init", description="Generate client MCP configuration snippet.")
+        p_init.add_argument(
+            "--client",
+            choices=("antigravity", "claude-desktop", "claude-code", "cursor", "vscode", "codex"),
+            default="antigravity",
+        )
+        p_init.add_argument("--allowed-dirs", default=None)
+        init_args = p_init.parse_args(sys.argv[2:])
+        print(json.dumps(build_client_config(init_args.client, allowed_dirs=init_args.allowed_dirs), indent=2))
+        return
+
+    parser = argparse.ArgumentParser(
+        description="OfficePilot MCP local stdio server for Windows.",
+        epilog="Subcommands: `officepilot-mcp doctor` (environment diagnostics), `officepilot-mcp init --client <name>` (client config generator).",
+    )
     parser.add_argument("--version", action="version", version=f"officepilot-mcp {__version__}")
     parser.add_argument(
         "--allowed-dirs",

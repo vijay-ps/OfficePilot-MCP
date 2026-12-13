@@ -1,6 +1,6 @@
 [project]
 name = "officepilot-mcp"
-version = "0.6.1"
+version = "0.7.0"
 description = "OfficePilot MCP — local Windows MCP server for Microsoft Office and LibreOffice documents (headless default or live visible)"
 readme = "README.md"
 license = "MIT"
@@ -24,6 +24,7 @@ dependencies = [
     "mcp>=2.0.0",
     "pillow>=10.0.0",
     "pydantic>=2.10.0",
+    "pypdfium2>=5.15.2",
     "pywin32>=308; sys_platform == 'win32'",
     "pywinauto>=0.6.8; sys_platform == 'win32'",
 ]

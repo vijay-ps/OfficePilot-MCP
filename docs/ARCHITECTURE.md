@@ -14,7 +14,7 @@ Antigravity / Claude / Cursor / Codex
         v
 +----------------------------------------------------+
 |  MCP Server & Service Core (server.py)             |
-|  - 49 typed Pydantic tools (contracts.py)          |
+|  - 53 typed Pydantic tools (contracts.py)          |
 |  - TargetRegistry / PreviewManager / Fidelity      |
 |  - WorkflowEngine / TaskHistoryStore / PathPolicy  |
 +------------------+---------------------------------+
@@ -68,9 +68,11 @@ Python environments managed by `uv` typically do not bundle LibreOffice's C++ `u
 
 ```text
 src/office_mcp/
-  __init__.py          Package version (0.6.1)
+  __init__.py          Package version (0.7.0)
   __main__.py          `python -m office_mcp` entrypoint
-  server.py            FastMCP tool registrations (49 tools) & OfficeMCPService
+  server.py            FastMCP tool/prompt/resource registrations (53 tools) & OfficeMCPService
+  audit_helpers.py     Template slots, slide auto-fix geometry, workbook audits, PDF->PNG stats
+  cli_tools.py         `doctor` diagnostics and `init` client config generators
   contracts.py         Pydantic input models, ResponseEnvelope, ErrorCode enum
   capabilities.py      Per-suite & per-app capability declarations
   target_registry.py   Session-scoped target bindings & SHA-256 fingerprints

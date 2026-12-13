@@ -15,6 +15,7 @@ from office_mcp.adapters.mso_common import (
     hex_to_bgr_int,
     is_mso_app_installed,
 )
+from office_mcp.audit_helpers import extract_slots_from_text, render_pdf_pages_and_stats, replace_slots_in_text
 from office_mcp.contracts import AppName, ErrorCode, OfficeOperationError, Suite, TargetInfo
 from office_mcp.target_registry import compute_fingerprint
 
@@ -295,6 +296,27 @@ class WordAdapter:
                     tables.append({"table_index": t_idx, "rows": int(tbl.Rows.Count), "columns": int(tbl.Columns.Count), "preview": rows_data})
                 return {"scope": "tables", "total_tables": total_tables, "tables": tables, "fingerprint": compute_fingerprint(tables)}
 
+            if scope == "headers_footers":
+                sections_data: list[dict[str, Any]] = []
+                for idx in range(1, int(doc.Sections.Count) + 1):
+                    sec = doc.Sections(idx)
+                    hdr = ""
+                    ftr = ""
+                    try:
+                        hdr = str(sec.Headers(WD_HEADER_PRIMARY).Range.Text or "").rstrip("\r\x07")
+                    except Exception:
+                        pass
+                    try:
+                        ftr = str(sec.Footers(WD_HEADER_PRIMARY).Range.Text or "").rstrip("\r\x07")
+                    except Exception:
+                        pass
+                    sections_data.append({"section": idx, "header": hdr, "footer": ftr})
+                return {
+                    "scope": "headers_footers",
+                    "sections": sections_data,
+                    "fingerprint": compute_fingerprint(sections_data),
+                }
+
             raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"Unsupported inspect scope '{scope}' for Word.")
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -389,8 +411,18 @@ class WordAdapter:
         style: str | None,
         list_type: str | None = None,
         page_break_before: bool = False,
+        hyperlink_url: str | None = None,
+        refresh_fields: bool = False,
     ) -> dict[str, Any]:
         ensure_window_ready_for_mutation(target)
+        if hyperlink_url is not None:
+            lower_url = hyperlink_url.strip().lower()
+            if not lower_url.startswith(("http://", "https://", "mailto:")):
+                raise OfficeOperationError(
+                    ErrorCode.INVALID_RANGE,
+                    "hyperlink_url must start with http://, https://, or mailto:.",
+                    target=target,
+                )
 
         def _run() -> dict[str, Any]:
             app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
@@ -437,7 +469,9 @@ class WordAdapter:
 
                 if page_break_before:
                     rng.InsertBreak(WD_PAGE_BREAK)
-                if anchor in ("header", "footer"):
+                if hyperlink_url and anchor not in ("header", "footer"):
+                    doc.Hyperlinks.Add(Anchor=rng, Address=hyperlink_url.strip(), TextToDisplay=text)
+                elif anchor in ("header", "footer"):
                     rng.Text = text
                 elif anchor == "heading":
                     payload = text.lstrip("\r\n")
@@ -448,7 +482,7 @@ class WordAdapter:
                     rng.InsertAfter(text)
 
                 effective_style = style if style is not None else ("Normal" if anchor == "heading" else None)
-                if effective_style and anchor not in ("header", "footer"):
+                if effective_style and anchor not in ("header", "footer") and not hyperlink_url:
                     try:
                         rng.Style = effective_style
                     except Exception as exc:
@@ -457,12 +491,22 @@ class WordAdapter:
                     rng.ListFormat.ApplyNumberDefault()
                 elif list_type == "bullet":
                     rng.ListFormat.ApplyBulletDefault()
+                if refresh_fields:
+                    doc.Fields.Update()
+                    for toc in doc.TablesOfContents:
+                        toc.Update()
             finally:
                 undo_rec.EndCustomRecord()
 
             self._last_undo_title[target.target_id] = "office_mcp_insert_text"
             self._last_undo_fp[target.target_id] = compute_fingerprint(str(doc.Content.Text or ""))
-            return {"affected_area": anchor, "inserted_chars": len(text), "verified": True}
+            return {
+                "affected_area": anchor,
+                "inserted_chars": len(text),
+                "hyperlink_url": hyperlink_url,
+                "fields_refreshed": refresh_fields,
+                "verified": True,
+            }
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
@@ -745,6 +789,7 @@ class WordAdapter:
         operation: str,
         text: str | None = None,
         paragraph_index: int | None = None,
+        revision_index: int | None = None,
         track_changes_enabled: bool | None = None,
         **_kw: Any,
     ) -> dict[str, Any]:
@@ -768,7 +813,7 @@ class WordAdapter:
                 for idx, rev in enumerate(doc.Revisions):
                     if idx >= 50:
                         break
-                    revisions.append({"author": str(rev.Author or ""), "type": int(rev.Type), "text": str(rev.Range.Text or "")[:120]})
+                    revisions.append({"index": idx, "author": str(rev.Author or ""), "type": int(rev.Type), "text": str(rev.Range.Text or "")[:120]})
                 return {
                     "track_revisions": bool(doc.TrackRevisions),
                     "comments": comments,
@@ -784,9 +829,177 @@ class WordAdapter:
             if operation == "toggle_track_changes":
                 doc.TrackRevisions = bool(True if track_changes_enabled is None else track_changes_enabled)
                 return {"track_revisions": bool(doc.TrackRevisions), "verified": True}
+            if operation == "accept_all":
+                count = int(doc.Revisions.Count)
+                doc.AcceptAllRevisions()
+                return {"accepted_count": count, "remaining_revisions": int(doc.Revisions.Count), "verified": True}
+            if operation == "reject_all":
+                count = int(doc.Revisions.Count)
+                doc.RejectAllRevisions()
+                return {"rejected_count": count, "remaining_revisions": int(doc.Revisions.Count), "verified": True}
+            if operation in ("accept_revision", "reject_revision"):
+                if revision_index is None:
+                    raise OfficeOperationError(ErrorCode.INVALID_RANGE, "revision_index is required.")
+                total = int(doc.Revisions.Count)
+                if revision_index < 0 or revision_index >= total:
+                    raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"revision_index {revision_index} out of range 0..{max(0, total - 1)}.")
+                rev = doc.Revisions(revision_index + 1)
+                if operation == "accept_revision":
+                    rev.Accept()
+                else:
+                    rev.Reject()
+                return {"revision_index": revision_index, "remaining_revisions": int(doc.Revisions.Count), "verified": True}
             raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"Unsupported operation '{operation}'.")
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def inspect_template_slots(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            _app, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
+            slots: list[dict[str, Any]] = []
+            seen: set[tuple[str, str]] = set()
+
+            def _record(name: str, location: str, current: str = "") -> None:
+                key = (name, location)
+                if key not in seen:
+                    seen.add(key)
+                    slots.append({"slot": name, "location": location, "current_text": current[:120]})
+
+            for idx, p in enumerate(doc.Paragraphs):
+                txt = str(p.Range.Text or "").rstrip("\r\x07")
+                for slot in extract_slots_from_text(txt):
+                    _record(slot, f"paragraph:{idx}", txt)
+            for s_idx, sec in enumerate(doc.Sections, start=1):
+                for kind, coll in (("header", sec.Headers(WD_HEADER_PRIMARY)), ("footer", sec.Footers(WD_HEADER_PRIMARY))):
+                    try:
+                        txt = str(coll.Range.Text or "").rstrip("\r\x07")
+                        for slot in extract_slots_from_text(txt):
+                            _record(slot, f"section:{s_idx}:{kind}", txt)
+                    except Exception:
+                        pass
+            for c_idx, cc in enumerate(doc.ContentControls):
+                try:
+                    nm = str(cc.Tag or cc.Title or f"control_{c_idx}").strip()
+                    txt = str(cc.Range.Text or "")
+                    _record(nm, f"content_control:{c_idx}", txt)
+                except Exception:
+                    continue
+            return {
+                "slot_count": len(slots),
+                "unique_slots": sorted({s["slot"] for s in slots}),
+                "slots": slots,
+                "fingerprint": compute_fingerprint(str(doc.Content.Text or "")),
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def fill_template(self, target: TargetInfo, doc_key: str, *, values: dict[str, Any], preserve_unmatched: bool = True) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            app_obj, doc = self._resolve_doc(target, doc_key)
+            undo_rec = app_obj.UndoRecord
+            undo_rec.StartCustomRecord("office_mcp_fill_template")
+            filled: list[str] = []
+            try:
+                for cc in doc.ContentControls:
+                    try:
+                        key_cand = [str(cc.Tag or "").strip(), str(cc.Title or "").strip()]
+                        matched_key = next((k for k in key_cand if k and k in values), None)
+                        if matched_key is not None:
+                            cc.Range.Text = "" if values[matched_key] is None else str(values[matched_key])
+                            if matched_key not in filled:
+                                filled.append(matched_key)
+                    except Exception:
+                        continue
+
+                # Replace {{slot}} tokens preserving character formatting via Find.Execute
+                story_ranges = [doc.Content]
+                for sec in doc.Sections:
+                    try:
+                        story_ranges.append(sec.Headers(WD_HEADER_PRIMARY).Range)
+                        story_ranges.append(sec.Footers(WD_HEADER_PRIMARY).Range)
+                    except Exception:
+                        pass
+
+                existing_tokens: list[str] = []
+                for rng in story_ranges:
+                    existing_tokens.extend(extract_slots_from_text(str(rng.Text or "")))
+
+                for slot_name in sorted(set(existing_tokens)):
+                    if slot_name not in values and preserve_unmatched:
+                        continue
+                    rep = "" if slot_name not in values or values[slot_name] is None else str(values[slot_name])
+                    for pattern in (f"{{{{{slot_name}}}}}", f"{{{{ {slot_name} }}}}"):
+                        for base_rng in story_ranges:
+                            rng = base_rng.Duplicate
+                            f = rng.Find
+                            f.ClearFormatting()
+                            f.Replacement.ClearFormatting()
+                            f.Text = pattern
+                            f.Replacement.Text = rep
+                            f.Forward = True
+                            f.Wrap = 1
+                            if f.Execute(Replace=2):
+                                if slot_name not in filled:
+                                    filled.append(slot_name)
+
+                remaining = sorted(set(extract_slots_from_text(str(doc.Content.Text or ""))))
+            finally:
+                undo_rec.EndCustomRecord()
+
+            self._last_undo_title[target.target_id] = "office_mcp_fill_template"
+            self._last_undo_fp[target.target_id] = compute_fingerprint(str(doc.Content.Text or ""))
+            unmatched = [k for k in values if k not in filled]
+            return {
+                "filled_count": len(filled),
+                "matched_slots": filled,
+                "unmatched_keys": unmatched,
+                "remaining_slots": remaining,
+                "verified": True,
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def audit_page_layout(self, target: TargetInfo, doc_key: str, *, output_dir: str, max_pages: int = 5) -> dict[str, Any]:
+        out_dir = Path(output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        temp_pdf = out_dir / "_layout_audit_word.pdf"
+
+        def _run() -> dict[str, Any]:
+            _app, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
+            ps = doc.Sections(1).PageSetup
+            printable_w = float(ps.PageWidth) - float(ps.LeftMargin) - float(ps.RightMargin)
+            overflowing_tables: list[dict[str, Any]] = []
+            for t_idx, tbl in enumerate(doc.Tables):
+                try:
+                    col_w_sum = sum(float(c.Width) for c in tbl.Columns if float(c.Width) < 10000)
+                    if col_w_sum > printable_w + 4.0:
+                        overflowing_tables.append(
+                            {
+                                "table_index": t_idx,
+                                "width_pt": round(col_w_sum, 1),
+                                "printable_width_pt": round(printable_w, 1),
+                            }
+                        )
+                except Exception:
+                    continue
+            doc.ExportAsFixedFormat(OutputFileName=str(temp_pdf), ExportFormat=WD_EXPORT_PDF)
+            page_stats = render_pdf_pages_and_stats(temp_pdf, out_dir, max_pages=max_pages)
+            return {
+                "printable_width_pt": round(printable_w, 1),
+                "overflowing_tables": overflowing_tables,
+                **page_stats,
+            }
+
+        try:
+            return self._exec.run(lambda: call_with_busy_retry(_run), timeout_s=30.0)
+        finally:
+            if temp_pdf.exists():
+                try:
+                    temp_pdf.unlink()
+                except Exception:
+                    pass
 
     def get_builtin_layout_info(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
         def _run() -> dict[str, Any]:

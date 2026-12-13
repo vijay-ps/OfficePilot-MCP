@@ -226,20 +226,28 @@ def impress_render(doc, req):
                                       FilterData=uno.Any("[]com.sun.star.beans.PropertyValue",
                                                           _props(PixelWidth=width, PixelHeight=height)))):
             raise RuntimeError("Impress PNG export failed.")
-        boxes, outside, overlaps = [], [], []
+        PT_TO_HMM = 35.2777778
+        shapes_meta = []
         for j in range(page.getCount()):
             shape = page.getByIndex(j)
             identifier = get_shape_id(doc, shape)
             pos, size = shape.getPosition(), shape.getSize()
-            left, top, right, bottom = pos.X, pos.Y, pos.X + size.Width, pos.Y + size.Height
-            if left < 0 or top < 0 or right > page.Width + 35.28 or bottom > page.Height + 35.28:
-                outside.append(identifier)
-            for prev, pl, pt, pr, pb in boxes:
-                if left < pr and right > pl and top < pb and bottom > pt:
-                    overlaps.append((prev, identifier))
-            boxes.append((identifier, left, top, right, bottom))
-        findings.append({"slide_id": page_id, "position": index + 1, "rendered_png": str(path),
-                         "out_of_bounds_shapes": outside, "overlapping_shapes": overlaps})
+            shapes_meta.append({
+                "shape_id": identifier,
+                "name": getattr(shape, "Name", f"Shape {identifier}"),
+                "left_pt": round(float(pos.X) / PT_TO_HMM, 1),
+                "top_pt": round(float(pos.Y) / PT_TO_HMM, 1),
+                "width_pt": round(float(size.Width) / PT_TO_HMM, 1),
+                "height_pt": round(float(size.Height) / PT_TO_HMM, 1),
+            })
+        findings.append({
+            "slide_id": page_id,
+            "position": index + 1,
+            "rendered_png": str(path),
+            "slide_width_pt": round(float(page.Width) / PT_TO_HMM, 1),
+            "slide_height_pt": round(float(page.Height) / PT_TO_HMM, 1),
+            "shapes": shapes_meta,
+        })
     return {"ok": True, "audited_count": len(findings), "slides": findings}
 
 

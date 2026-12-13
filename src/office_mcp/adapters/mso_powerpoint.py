@@ -14,6 +14,7 @@ from office_mcp.adapters.mso_common import (
     hex_to_bgr_int,
     is_mso_app_installed,
 )
+from office_mcp.audit_helpers import analyze_slide_geometry, extract_slots_from_text, replace_slots_in_text
 from office_mcp.contracts import AppName, ErrorCode, OfficeOperationError, Suite, TargetInfo
 from office_mcp.target_registry import compute_fingerprint
 from office_mcp.ui import enumerate_office_windows
@@ -326,6 +327,9 @@ class PowerPointAdapter:
                     slide.Shapes.Title.TextFrame.TextRange.Text = title
                 if speaker_notes:
                     slide.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text = speaker_notes
+                self._undo_stack.setdefault(target.target_id, []).append(
+                    {"kind": "delete_slide", "slide_id": int(slide.SlideID)}
+                )
                 return {
                     "slide_id": int(slide.SlideID),
                     "position": int(slide.SlideIndex),
@@ -339,11 +343,18 @@ class PowerPointAdapter:
             if operation == "duplicate":
                 dup_range = slide.Duplicate()
                 dup = dup_range.Item(1)
+                self._undo_stack.setdefault(target.target_id, []).append(
+                    {"kind": "delete_slide", "slide_id": int(dup.SlideID)}
+                )
                 return {"slide_id": int(dup.SlideID), "position": int(dup.SlideIndex), "operation": "duplicate", "verified": True}
             if operation == "reorder":
                 if position is None or position < 1 or position > int(pres.Slides.Count):
                     raise OfficeOperationError(ErrorCode.INVALID_RANGE, "Valid position is required for reorder.")
+                prev_pos = int(slide.SlideIndex)
                 slide.MoveTo(position)
+                self._undo_stack.setdefault(target.target_id, []).append(
+                    {"kind": "reorder_slide", "slide_id": int(slide.SlideID), "prev_position": prev_pos, "after_position": int(slide.SlideIndex)}
+                )
                 return {"slide_id": int(slide.SlideID), "position": int(slide.SlideIndex), "operation": "reorder", "verified": True}
             if operation == "delete":
                 slide.Delete()
@@ -419,6 +430,10 @@ class PowerPointAdapter:
         font_size: float | None,
         fill_hex: str | None,
         font_color_hex: str | None,
+        left_pt: float | None = None,
+        top_pt: float | None = None,
+        width_pt: float | None = None,
+        height_pt: float | None = None,
     ) -> dict[str, Any]:
         ensure_window_ready_for_mutation(target)
 
@@ -429,9 +444,35 @@ class PowerPointAdapter:
             if not matches:
                 raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"ShapeID {shape_id} not found on slide {slide_id}.")
             shp = matches[0]
+            snap: dict[str, Any] = {
+                "kind": "format_shape",
+                "slide_id": slide_id,
+                "shape_id": shape_id,
+                "left": float(shp.Left),
+                "top": float(shp.Top),
+                "width": float(shp.Width),
+                "height": float(shp.Height),
+                "fill_visible": int(getattr(shp.Fill, "Visible", 0)),
+                "fill_rgb": int(shp.Fill.ForeColor.RGB) if int(getattr(shp.Fill, "Visible", 0)) else None,
+                "has_text": bool(shp.HasTextFrame),
+            }
+            if shp.HasTextFrame:
+                font = shp.TextFrame.TextRange.Font
+                snap["bold"] = int(font.Bold)
+                snap["size"] = float(font.Size)
+                snap["font_rgb"] = int(font.Color.RGB)
+
             if fill_hex is not None:
                 shp.Fill.Solid()
                 shp.Fill.ForeColor.RGB = hex_to_bgr_int(fill_hex)
+            if left_pt is not None:
+                shp.Left = float(left_pt)
+            if top_pt is not None:
+                shp.Top = float(top_pt)
+            if width_pt is not None:
+                shp.Width = float(width_pt)
+            if height_pt is not None:
+                shp.Height = float(height_pt)
             if shp.HasTextFrame:
                 font = shp.TextFrame.TextRange.Font
                 if bold is not None:
@@ -440,7 +481,20 @@ class PowerPointAdapter:
                     font.Size = float(font_size)
                 if font_color_hex is not None:
                     font.Color.RGB = hex_to_bgr_int(font_color_hex)
-            return {"slide_id": slide_id, "shape_id": shape_id, "verified": True}
+
+            snap["after_fp"] = compute_fingerprint(
+                [float(shp.Left), float(shp.Top), float(shp.Width), float(shp.Height), str(shp.TextFrame.TextRange.Text) if shp.HasTextFrame else ""]
+            )
+            self._undo_stack.setdefault(target.target_id, []).append(snap)
+            return {
+                "slide_id": slide_id,
+                "shape_id": shape_id,
+                "left_pt": float(shp.Left),
+                "top_pt": float(shp.Top),
+                "width_pt": float(shp.Width),
+                "height_pt": float(shp.Height),
+                "verified": True,
+            }
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
@@ -462,6 +516,7 @@ class PowerPointAdapter:
             _app, pres = self._resolve_pres(target, doc_key)
             slide = self._find_slide(pres, slide_id)
             shp = slide.Shapes.AddPicture(local_path, False, True, left_pt, top_pt, width_pt, height_pt)
+            self._undo_stack.setdefault(target.target_id, []).append({"kind": "delete_shape", "slide_id": slide_id, "shape_id": int(shp.Id)})
             return {"slide_id": slide_id, "shape_id": int(shp.Id), "verified": True}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -490,6 +545,7 @@ class PowerPointAdapter:
                 shp = slide.Shapes.AddShape(SHAPE_TYPE_MAP[shape_type], left_pt, top_pt, width_pt, height_pt)
             if text is not None and shp.HasTextFrame:
                 shp.TextFrame.TextRange.Text = text
+            self._undo_stack.setdefault(target.target_id, []).append({"kind": "delete_shape", "slide_id": slide_id, "shape_id": int(shp.Id)})
             return {"slide_id": slide_id, "shape_id": int(shp.Id), "verified": True}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -537,6 +593,7 @@ class PowerPointAdapter:
                 wb.Close(False)
             except Exception:
                 pass
+            self._undo_stack.setdefault(target.target_id, []).append({"kind": "delete_shape", "slide_id": slide_id, "shape_id": int(shp.Id)})
             return {"slide_id": slide_id, "shape_id": int(shp.Id), "chart_type": chart_type, "verified": True}
 
         return self._exec.run(lambda: call_with_busy_retry(_run), timeout_s=30.0)
@@ -596,7 +653,8 @@ class PowerPointAdapter:
 
         def _run() -> dict[str, Any]:
             _app, pres = self._resolve_pres(target, doc_key)
-            if snap["kind"] == "edit_text":
+            kind = snap["kind"]
+            if kind == "edit_text":
                 slide = self._find_slide(pres, snap["slide_id"])
                 matches = [shp for shp in slide.Shapes if int(shp.Id) == snap["shape_id"]]
                 if not matches or not matches[0].HasTextFrame:
@@ -611,6 +669,56 @@ class PowerPointAdapter:
                 tr.Text = snap["prev_text"]
                 stack.pop()
                 return {"undone": True, "slide_id": snap["slide_id"], "shape_id": snap["shape_id"]}
+            if kind == "format_shape":
+                slide = self._find_slide(pres, snap["slide_id"])
+                matches = [shp for shp in slide.Shapes if int(shp.Id) == snap["shape_id"]]
+                if not matches:
+                    raise OfficeOperationError(ErrorCode.UNDO_UNAVAILABLE, "Target shape was deleted manually.", target=target)
+                shp = matches[0]
+                cur_fp = compute_fingerprint(
+                    [float(shp.Left), float(shp.Top), float(shp.Width), float(shp.Height), str(shp.TextFrame.TextRange.Text) if shp.HasTextFrame else ""]
+                )
+                if cur_fp != snap["after_fp"]:
+                    raise OfficeOperationError(ErrorCode.UNDO_UNAVAILABLE, "Shape was modified manually; refusing to overwrite.", target=target)
+                shp.Left = snap["left"]
+                shp.Top = snap["top"]
+                shp.Width = snap["width"]
+                shp.Height = snap["height"]
+                if snap["fill_rgb"] is not None:
+                    shp.Fill.Solid()
+                    shp.Fill.ForeColor.RGB = snap["fill_rgb"]
+                elif not snap["fill_visible"]:
+                    try:
+                        shp.Fill.Visible = 0
+                    except Exception:
+                        pass
+                if snap["has_text"] and shp.HasTextFrame:
+                    font = shp.TextFrame.TextRange.Font
+                    font.Bold = snap["bold"]
+                    font.Size = snap["size"]
+                    font.Color.RGB = snap["font_rgb"]
+                stack.pop()
+                return {"undone": True, "kind": "format_shape", "slide_id": snap["slide_id"], "shape_id": snap["shape_id"]}
+            if kind == "delete_shape":
+                slide = self._find_slide(pres, snap["slide_id"])
+                matches = [shp for shp in slide.Shapes if int(shp.Id) == snap["shape_id"]]
+                if not matches:
+                    raise OfficeOperationError(ErrorCode.UNDO_UNAVAILABLE, "Inserted shape was already removed manually.", target=target)
+                matches[0].Delete()
+                stack.pop()
+                return {"undone": True, "kind": "delete_shape", "slide_id": snap["slide_id"], "shape_id": snap["shape_id"]}
+            if kind == "delete_slide":
+                slide = self._find_slide(pres, snap["slide_id"])
+                slide.Delete()
+                stack.pop()
+                return {"undone": True, "kind": "delete_slide", "slide_id": snap["slide_id"]}
+            if kind == "reorder_slide":
+                slide = self._find_slide(pres, snap["slide_id"])
+                if int(slide.SlideIndex) != snap["after_position"]:
+                    raise OfficeOperationError(ErrorCode.UNDO_UNAVAILABLE, "Slide was moved manually; refusing to reorder.", target=target)
+                slide.MoveTo(snap["prev_position"])
+                stack.pop()
+                return {"undone": True, "kind": "reorder_slide", "slide_id": snap["slide_id"], "position": snap["prev_position"]}
             raise OfficeOperationError(ErrorCode.UNDO_UNAVAILABLE, "Snapshot kind cannot be undone safely.", target=target)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -683,19 +791,18 @@ class PowerPointAdapter:
                     avg_stddev = round(sum(stat.stddev) / 3.0, 2)
                     mean_luma = round(sum(stat.mean) / 3.0, 2)
 
-                # Check shape overlaps & out-of-bounds
-                boxes: list[tuple[int, float, float, float, float]] = []
-                oob: list[int] = []
-                overlaps: list[tuple[int, int]] = []
-                for shp in s.Shapes:
-                    sh_id = int(shp.Id)
-                    l, t, w, h = float(shp.Left), float(shp.Top), float(shp.Width), float(shp.Height)
-                    if l < 0 or t < 0 or (l + w) > slide_w + 1 or (t + h) > slide_h + 1:
-                        oob.append(sh_id)
-                    for prev_id, pl, pt, pr, pb in boxes:
-                        if l < pr and (l + w) > pl and t < pb and (t + h) > pt:
-                            overlaps.append((prev_id, sh_id))
-                    boxes.append((sh_id, l, t, l + w, t + h))
+                shapes_geom: list[dict[str, Any]] = [
+                    {
+                        "shape_id": int(shp.Id),
+                        "name": str(shp.Name),
+                        "left_pt": float(shp.Left),
+                        "top_pt": float(shp.Top),
+                        "width_pt": float(shp.Width),
+                        "height_pt": float(shp.Height),
+                    }
+                    for shp in s.Shapes
+                ]
+                geom = analyze_slide_geometry(shapes_geom, slide_w, slide_h)
 
                 findings.append(
                     {
@@ -706,8 +813,7 @@ class PowerPointAdapter:
                         "mean_luminance": mean_luma,
                         "contrast_stddev": avg_stddev,
                         "low_contrast_warning": avg_stddev < 8.0,
-                        "out_of_bounds_shapes": oob,
-                        "overlapping_shapes": overlaps,
+                        **geom,
                     }
                 )
             return {"audited_count": len(findings), "slides": findings}
@@ -749,6 +855,95 @@ class PowerPointAdapter:
             pres.ApplyTheme(template_path)
             design_name = str(pres.Designs(1).Name) if int(pres.Designs.Count) >= 1 else Path(template_path).stem
             return {"applied_theme": design_name, "template_path": template_path, "verified": True}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def inspect_template_slots(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            _app, pres = self._resolve_pres(target, doc_key, allow_protected_read=True)
+            slots: list[dict[str, Any]] = []
+            seen: set[tuple[str, str]] = set()
+            for s in pres.Slides:
+                sid = int(s.SlideID)
+                for shp in s.Shapes:
+                    if shp.HasTextFrame and shp.TextFrame.HasText:
+                        txt = str(shp.TextFrame.TextRange.Text or "")
+                        for sl in extract_slots_from_text(txt):
+                            loc = f"slide:{sid}:shape:{int(shp.Id)}"
+                            if (sl, loc) not in seen:
+                                seen.add((sl, loc))
+                                slots.append({"slot": sl, "location": loc, "current_text": txt[:120]})
+                try:
+                    ntxt = str(s.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text or "")
+                    for sl in extract_slots_from_text(ntxt):
+                        loc = f"slide:{sid}:notes"
+                        if (sl, loc) not in seen:
+                            seen.add((sl, loc))
+                            slots.append({"slot": sl, "location": loc, "current_text": ntxt[:120]})
+                except Exception:
+                    pass
+            return {
+                "slot_count": len(slots),
+                "unique_slots": sorted({s["slot"] for s in slots}),
+                "slots": slots,
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def fill_template(self, target: TargetInfo, doc_key: str, *, values: dict[str, Any], preserve_unmatched: bool = True) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            _app, pres = self._resolve_pres(target, doc_key)
+            filled: list[str] = []
+            remaining: set[str] = set()
+            for s in pres.Slides:
+                for shp in s.Shapes:
+                    if shp.HasTextFrame and shp.TextFrame.HasText:
+                        tr = shp.TextFrame.TextRange
+                        txt = str(tr.Text or "")
+                        if "{{" not in txt:
+                            continue
+                        tokens = extract_slots_from_text(txt)
+                        for tok in tokens:
+                            if tok not in values and preserve_unmatched:
+                                remaining.add(tok)
+                                continue
+                            rep = "" if tok not in values or values[tok] is None else str(values[tok])
+                            for pat in (f"{{{{{tok}}}}}", f"{{{{ {tok} }}}}"):
+                                try:
+                                    replaced = tr.Replace(FindWhat=pat, ReplaceWhat=rep)
+                                    if replaced:
+                                        if tok not in filled:
+                                            filled.append(tok)
+                                except Exception:
+                                    new_t, matched, rem = replace_slots_in_text(str(tr.Text or ""), {tok: values.get(tok)} if tok in values else {})
+                                    if matched:
+                                        tr.Text = new_t
+                                        if tok not in filled:
+                                            filled.append(tok)
+                                    remaining.update(rem)
+                try:
+                    ntr = s.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange
+                    ntxt = str(ntr.Text or "")
+                    if "{{" in ntxt:
+                        new_n, matched, rem = replace_slots_in_text(ntxt, values)
+                        if matched:
+                            ntr.Text = new_n
+                            for m in matched:
+                                if m not in filled:
+                                    filled.append(m)
+                        remaining.update(rem)
+                except Exception:
+                    pass
+            unmatched = [k for k in values if k not in filled]
+            return {
+                "filled_count": len(filled),
+                "matched_slots": filled,
+                "unmatched_keys": unmatched,
+                "remaining_slots": sorted(remaining),
+                "verified": True,
+            }
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 

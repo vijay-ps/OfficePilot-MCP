@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from office_mcp.adapters.lo_bridge import detect_libreoffice_version, get_lo_bridge
+from office_mcp.audit_helpers import (
+    analyze_slide_geometry,
+    analyze_workbook_rows,
+    extract_slots_from_text,
+    render_pdf_pages_and_stats,
+)
 from office_mcp.contracts import AppName, ErrorCode, OfficeOperationError, Suite, TargetInfo
 from office_mcp.target_registry import compute_fingerprint
 from office_mcp.ui import enumerate_office_windows
@@ -170,6 +177,9 @@ class WriterAdapter(_LibreOfficeBaseAdapter):
 
     def inspect_target(self, target: TargetInfo, doc_key: str, scope: str, limit: int, offset: int) -> dict[str, Any]:
         resp = self.bridge.call("writer_inspect", port=self._port_for(target, doc_key), doc_key=doc_key, scope=scope, limit=limit, offset=offset)
+        if scope == "headers_footers":
+            secs = resp.get("sections", [])
+            return {"scope": "headers_footers", "sections": secs, "fingerprint": compute_fingerprint(secs)}
         if scope == "selection":
             txt = resp.get("text", "")
             return {"scope": "selection", "text": txt, "fingerprint": compute_fingerprint(txt)}
@@ -221,7 +231,66 @@ class WriterAdapter(_LibreOfficeBaseAdapter):
         return {"affected_area": "page_setup", "verified": True}
 
     def manage_comments_and_changes(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
-        return self.bridge.call("writer_comments", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        resp = self.bridge.call("writer_comments", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        resp.pop("ok", None)
+        return resp
+
+    def inspect_template_slots(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
+        resp = self.bridge.call("writer_dump_texts", port=self._port_for(target, doc_key), doc_key=doc_key)
+        slots: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for idx, txt in enumerate(resp.get("paragraphs", [])):
+            for sl in extract_slots_from_text(txt):
+                loc = f"paragraph:{idx}"
+                if (sl, loc) not in seen:
+                    seen.add((sl, loc))
+                    slots.append({"slot": sl, "location": loc, "current_text": txt[:120]})
+        for kind in ("header", "footer"):
+            txt = resp.get(kind, "")
+            for sl in extract_slots_from_text(txt):
+                loc = f"section:1:{kind}"
+                if (sl, loc) not in seen:
+                    seen.add((sl, loc))
+                    slots.append({"slot": sl, "location": loc, "current_text": txt[:120]})
+        return {"slot_count": len(slots), "unique_slots": sorted({s["slot"] for s in slots}), "slots": slots}
+
+    def fill_template(self, target: TargetInfo, doc_key: str, *, values: dict[str, Any], preserve_unmatched: bool = True) -> dict[str, Any]:
+        slot_info = self.inspect_template_slots(target, doc_key)
+        replacements: dict[str, str] = {}
+        matched_keys: list[str] = []
+        for sl in slot_info["unique_slots"]:
+            if sl in values:
+                rep = "" if values[sl] is None else str(values[sl])
+                replacements[f"{{{{{sl}}}}}"] = rep
+                replacements[f"{{{{ {sl} }}}}"] = rep
+                matched_keys.append(sl)
+            elif not preserve_unmatched:
+                replacements[f"{{{{{sl}}}}}"] = ""
+                replacements[f"{{{{ {sl} }}}}"] = ""
+        if replacements:
+            self.bridge.call("writer_fill_slots", port=self._port_for(target, doc_key), doc_key=doc_key, replacements=replacements)
+        after = self.inspect_template_slots(target, doc_key)
+        return {
+            "filled_count": len(matched_keys),
+            "matched_slots": matched_keys,
+            "unmatched_keys": [k for k in values if k not in matched_keys],
+            "remaining_slots": after["unique_slots"],
+            "verified": True,
+        }
+
+    def audit_page_layout(self, target: TargetInfo, doc_key: str, *, output_dir: str, max_pages: int = 5) -> dict[str, Any]:
+        out_dir = Path(output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        temp_pdf = out_dir / "_layout_audit_writer.pdf"
+        try:
+            self.export_pdf(target, doc_key, str(temp_pdf))
+            return render_pdf_pages_and_stats(temp_pdf, out_dir, max_pages=max_pages)
+        finally:
+            if temp_pdf.exists():
+                try:
+                    temp_pdf.unlink()
+                except Exception:
+                    pass
 
 
 class CalcAdapter(_LibreOfficeBaseAdapter):
@@ -323,6 +392,98 @@ class CalcAdapter(_LibreOfficeBaseAdapter):
     def recalculate(self, target: TargetInfo, doc_key: str, sheet: str | None) -> dict[str, Any]:
         return self.bridge.call("calc_recalculate", port=self._port_for(target, doc_key), doc_key=doc_key, sheet=sheet)
 
+    def inspect_template_slots(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
+        dump = self.bridge.call("calc_dump_sheet", port=self._port_for(target, doc_key), doc_key=doc_key)
+        slots: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for sh in dump.get("sheets", []):
+            sr, sc = int(sh["start_row"]), int(sh["start_col"])
+            for r_i, row in enumerate(sh.get("values", [])):
+                for c_i, val in enumerate(row):
+                    if isinstance(val, str) and "{{" in val:
+                        for sl in extract_slots_from_text(val):
+                            n = sc + c_i
+                            col_s = ""
+                            while n > 0:
+                                n, rem = divmod(n - 1, 26)
+                                col_s = chr(65 + rem) + col_s
+                            loc = f"{sh['sheet']}!{col_s or 'A'}{sr + r_i}"
+                            if (sl, loc) not in seen:
+                                seen.add((sl, loc))
+                                slots.append({"slot": sl, "location": loc, "current_text": val[:120]})
+        for nm, cur in (dump.get("named_ranges") or {}).items():
+            loc = f"named_range:{nm}"
+            if (nm, loc) not in seen:
+                seen.add((nm, loc))
+                slots.append({"slot": nm, "location": loc, "current_text": str(cur)[:120]})
+        return {"slot_count": len(slots), "unique_slots": sorted({s["slot"] for s in slots}), "slots": slots}
+
+    def fill_template(self, target: TargetInfo, doc_key: str, *, values: dict[str, Any], preserve_unmatched: bool = True) -> dict[str, Any]:
+        slot_info = self.inspect_template_slots(target, doc_key)
+        replacements: dict[str, str] = {}
+        for sl in slot_info["unique_slots"]:
+            if sl in values:
+                rep = "" if values[sl] is None else str(values[sl])
+                replacements[f"{{{{{sl}}}}}"] = rep
+                replacements[f"{{{{ {sl} }}}}"] = rep
+            elif not preserve_unmatched:
+                replacements[f"{{{{{sl}}}}}"] = ""
+                replacements[f"{{{{ {sl} }}}}"] = ""
+        resp = self.bridge.call(
+            "calc_fill_slots",
+            port=self._port_for(target, doc_key),
+            doc_key=doc_key,
+            values=values,
+            replacements=replacements,
+        )
+        matched = resp.get("matched_slots", [])
+        after = self.inspect_template_slots(target, doc_key)
+        return {
+            "filled_count": len(matched),
+            "matched_slots": matched,
+            "unmatched_keys": [k for k in values if k not in matched],
+            "remaining_slots": [s for s in after["unique_slots"] if not s.startswith("named_range:")],
+            "verified": True,
+        }
+
+    def audit_workbook(self, target: TargetInfo, doc_key: str, *, sheet: str | None = None) -> dict[str, Any]:
+        dump = self.bridge.call("calc_dump_sheet", port=self._port_for(target, doc_key), doc_key=doc_key, sheet=sheet)
+        issues: list[dict[str, Any]] = []
+        audited_names: list[str] = []
+        for sh in dump.get("sheets", []):
+            audited_names.append(sh["sheet"])
+            issues.extend(
+                analyze_workbook_rows(
+                    sh["sheet"],
+                    sh.get("values", []),
+                    sh.get("formulas", []),
+                    sh.get("has_formula", []),
+                    display_texts=sh.get("display_texts"),
+                    start_row=int(sh.get("start_row", 1)),
+                    start_col=int(sh.get("start_col", 1)),
+                )
+            )
+        return {
+            "sheets_audited": audited_names,
+            "issue_count": len(issues),
+            "issues": issues[:100],
+            "healthy": len(issues) == 0,
+        }
+
+    def audit_page_layout(self, target: TargetInfo, doc_key: str, *, output_dir: str, max_pages: int = 5) -> dict[str, Any]:
+        out_dir = Path(output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        temp_pdf = out_dir / "_layout_audit_calc.pdf"
+        try:
+            self.export_pdf(target, doc_key, str(temp_pdf))
+            return render_pdf_pages_and_stats(temp_pdf, out_dir, max_pages=max_pages)
+        finally:
+            if temp_pdf.exists():
+                try:
+                    temp_pdf.unlink()
+                except Exception:
+                    pass
+
 
 class ImpressAdapter(_LibreOfficeBaseAdapter):
     app = AppName.IMPRESS
@@ -340,8 +501,17 @@ class ImpressAdapter(_LibreOfficeBaseAdapter):
             with Image.open(slide["rendered_png"]) as image:
                 stats = ImageStat.Stat(image.convert("RGB"))
                 contrast = round(sum(stats.stddev) / 3, 2)
-                slide.update(pixel_size=list(image.size), mean_luminance=round(sum(stats.mean) / 3, 2),
-                             contrast_stddev=contrast, low_contrast_warning=contrast < 8)
+                slide.update(
+                    pixel_size=list(image.size),
+                    mean_luminance=round(sum(stats.mean) / 3, 2),
+                    contrast_stddev=contrast,
+                    low_contrast_warning=contrast < 8,
+                )
+            shapes = slide.pop("shapes", None)
+            slide_w = slide.pop("slide_width_pt", 720.0)
+            slide_h = slide.pop("slide_height_pt", 540.0)
+            if shapes is not None:
+                slide.update(analyze_slide_geometry(shapes, float(slide_w), float(slide_h)))
         return result
 
     def inspect_target(self, target: TargetInfo, doc_key: str, scope: str, limit: int, offset: int) -> dict[str, Any]:
@@ -374,3 +544,40 @@ class ImpressAdapter(_LibreOfficeBaseAdapter):
 
     def insert_slide_chart(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
         return self.bridge.call("impress_insert_chart", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+
+    def inspect_template_slots(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
+        listing = self.list_slides(target, doc_key, limit=200, offset=0)
+        slots: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for slide in listing.get("slides", []):
+            sid = slide["slide_id"]
+            for shp in slide.get("shapes", []):
+                txt = shp.get("text", "")
+                for sl in extract_slots_from_text(txt):
+                    loc = f"slide:{sid}:shape:{shp['shape_id']}"
+                    if (sl, loc) not in seen:
+                        seen.add((sl, loc))
+                        slots.append({"slot": sl, "location": loc, "current_text": txt[:120]})
+        return {"slot_count": len(slots), "unique_slots": sorted({s["slot"] for s in slots}), "slots": slots}
+
+    def fill_template(self, target: TargetInfo, doc_key: str, *, values: dict[str, Any], preserve_unmatched: bool = True) -> dict[str, Any]:
+        slot_info = self.inspect_template_slots(target, doc_key)
+        replacements: dict[str, str] = {}
+        for sl in slot_info["unique_slots"]:
+            if sl in values:
+                rep = "" if values[sl] is None else str(values[sl])
+                replacements[f"{{{{{sl}}}}}"] = rep
+                replacements[f"{{{{ {sl} }}}}"] = rep
+            elif not preserve_unmatched:
+                replacements[f"{{{{{sl}}}}}"] = ""
+                replacements[f"{{{{ {sl} }}}}"] = ""
+        resp = self.bridge.call("impress_fill_slots", port=self._port_for(target, doc_key), doc_key=doc_key, replacements=replacements)
+        matched = resp.get("matched_slots", [])
+        after = self.inspect_template_slots(target, doc_key)
+        return {
+            "filled_count": len(matched),
+            "matched_slots": matched,
+            "unmatched_keys": [k for k in values if k not in matched],
+            "remaining_slots": after["unique_slots"],
+            "verified": True,
+        }

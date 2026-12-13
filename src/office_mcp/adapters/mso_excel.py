@@ -16,6 +16,12 @@ from office_mcp.adapters.mso_common import (
     hex_to_bgr_int,
     is_mso_app_installed,
 )
+from office_mcp.audit_helpers import (
+    analyze_workbook_rows,
+    extract_slots_from_text,
+    render_pdf_pages_and_stats,
+    replace_slots_in_text,
+)
 from office_mcp.contracts import AppName, ErrorCode, OfficeOperationError, Suite, TargetInfo
 from office_mcp.target_registry import compute_fingerprint
 
@@ -425,9 +431,12 @@ class ExcelAdapter:
         a1_range: str,
         bold: bool | None,
         italic: bool | None,
+        font_size: float | None = None,
         fill_hex: str | None,
         font_color_hex: str | None,
         number_format: str | None,
+        wrap_text: bool | None = None,
+        autofit: bool = False,
     ) -> dict[str, Any]:
         ensure_window_ready_for_mutation(target)
 
@@ -435,21 +444,74 @@ class ExcelAdapter:
             _app, wb = self._resolve_wb(target, doc_key)
             ws = self._get_sheet(wb, sheet)
             rng = self._get_range(ws, a1_range)
+            exp_rows = int(rng.Rows.Count)
+            exp_cols = int(rng.Columns.Count)
+            addr_clean = str(rng.Address).replace("$", "")
+
+            prev_formats: list[list[dict[str, Any]]] = []
+            if exp_rows * exp_cols <= 500:
+                for r_idx in range(1, exp_rows + 1):
+                    row_fmt: list[dict[str, Any]] = []
+                    for c_idx in range(1, exp_cols + 1):
+                        c_obj = rng.Cells(r_idx, c_idx)
+                        row_fmt.append(
+                            {
+                                "bold": c_obj.Font.Bold,
+                                "italic": c_obj.Font.Italic,
+                                "size": c_obj.Font.Size,
+                                "font_color": c_obj.Font.Color,
+                                "fill_color": c_obj.Interior.Color,
+                                "fill_pattern": c_obj.Interior.Pattern,
+                                "number_format": str(c_obj.NumberFormat),
+                                "wrap_text": c_obj.WrapText,
+                            }
+                        )
+                    prev_formats.append(row_fmt)
+
             if bold is not None:
                 rng.Font.Bold = bold
             if italic is not None:
                 rng.Font.Italic = italic
+            if font_size is not None:
+                rng.Font.Size = float(font_size)
             if fill_hex is not None:
                 rng.Interior.Color = hex_to_bgr_int(fill_hex)
             if font_color_hex is not None:
                 rng.Font.Color = hex_to_bgr_int(font_color_hex)
             if number_format is not None:
                 rng.NumberFormat = number_format
-            return {"affected_area": f"{sheet}!{str(rng.Address).replace('$', '')}", "verified": True}
+            if wrap_text is not None:
+                rng.WrapText = wrap_text
+            if autofit:
+                rng.Columns.AutoFit()
+                rng.Rows.AutoFit()
+
+            if prev_formats:
+                after_vals = [[rng.Cells(r, c).Value for c in range(1, exp_cols + 1)] for r in range(1, exp_rows + 1)]
+                after_forms = [[str(rng.Cells(r, c).Formula or "") for c in range(1, exp_cols + 1)] for r in range(1, exp_rows + 1)]
+                self._undo_stack.setdefault(target.target_id, []).append(
+                    {
+                        "kind": "format",
+                        "sheet": sheet,
+                        "range": addr_clean,
+                        "prev_formats": prev_formats,
+                        "after_fp": compute_fingerprint({"values": after_vals, "formulas": after_forms}),
+                    }
+                )
+            return {"affected_area": f"{sheet}!{addr_clean}", "autofit": autofit, "verified": True}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
-    def manage_sheet(self, target: TargetInfo, doc_key: str, *, operation: str, sheet: str, new_name: str | None) -> dict[str, Any]:
+    def manage_sheet(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        operation: str,
+        sheet: str,
+        new_name: str | None,
+        freeze_cell: str | None = None,
+    ) -> dict[str, Any]:
         if operation != "list":
             ensure_window_ready_for_mutation(target)
 
@@ -483,6 +545,18 @@ class ExcelAdapter:
                 finally:
                     app_obj.DisplayAlerts = prev
                 return {"deleted_sheet": sheet, "operation": "delete", "verified": True}
+            if operation in ("freeze_panes", "unfreeze_panes"):
+                ws.Activate()
+                win = wb.Windows(1) if int(wb.Windows.Count) > 0 else app_obj.ActiveWindow
+                if win is None:
+                    raise OfficeOperationError(ErrorCode.UNSUPPORTED_CAPABILITY, "No workbook window available for freeze_panes.")
+                win.FreezePanes = False
+                if operation == "freeze_panes":
+                    cell_ref = freeze_cell or "A2"
+                    ws.Range(cell_ref).Select()
+                    win.FreezePanes = True
+                    return {"sheet": sheet, "operation": "freeze_panes", "freeze_cell": cell_ref, "verified": bool(win.FreezePanes)}
+                return {"sheet": sheet, "operation": "unfreeze_panes", "verified": not bool(win.FreezePanes)}
             raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"Unsupported sheet operation '{operation}'.")
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -646,6 +720,23 @@ class ExcelAdapter:
             _app, wb = self._resolve_wb(target, doc_key)
             ws = self._get_sheet(wb, snap["sheet"])
             rng = self._get_range(ws, snap["range"])
+            if snap.get("kind") == "format":
+                for r_idx, row in enumerate(snap["prev_formats"], start=1):
+                    for c_idx, fmt in enumerate(row, start=1):
+                        cell = rng.Cells(r_idx, c_idx)
+                        cell.Font.Bold = fmt["bold"]
+                        cell.Font.Italic = fmt["italic"]
+                        if fmt["size"]:
+                            cell.Font.Size = fmt["size"]
+                        cell.Font.Color = fmt["font_color"]
+                        if fmt["fill_pattern"] == -4142:
+                            cell.Interior.Pattern = -4142
+                        else:
+                            cell.Interior.Color = fmt["fill_color"]
+                        cell.NumberFormat = fmt["number_format"]
+                        cell.WrapText = fmt["wrap_text"]
+                stack.pop()
+                return {"undone": True, "kind": "format", "restored_area": f"{snap['sheet']}!{snap['range']}"}
             for r_idx, row in enumerate(snap["prev_cells"], start=1):
                 for c_idx, (prev_val, prev_fmt) in enumerate(row, start=1):
                     cell = rng.Cells(r_idx, c_idx)
@@ -843,6 +934,194 @@ class ExcelAdapter:
             return {"applied_theme": Path(template_path).stem, "template_path": template_path, "verified": True}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def inspect_template_slots(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key, allow_protected_read=True)
+            slots: list[dict[str, Any]] = []
+            seen: set[tuple[str, str]] = set()
+
+            for ws in wb.Worksheets:
+                used = ws.UsedRange
+                start_r, start_c = int(used.Row), int(used.Column)
+                rows_n, cols_n = int(used.Rows.Count), int(used.Columns.Count)
+                for r0 in range(start_r, start_r + rows_n, 1000):
+                    r1 = min(start_r + rows_n - 1, r0 + 999)
+                    sub = ws.Range(ws.Cells(r0, start_c), ws.Cells(r1, start_c + cols_n - 1))
+                    raw = sub.Value
+                    grid = [[raw]] if (r0 == r1 and cols_n == 1) else ([list(r) if isinstance(r, tuple) else [r] for r in raw] if isinstance(raw, tuple) else [[raw]])
+                    for dr, row in enumerate(grid):
+                        for dc, val in enumerate(row):
+                            if isinstance(val, str) and "{{" in val:
+                                for sl in extract_slots_from_text(val):
+                                    loc = f"{ws.Name}!{ws.Cells(r0 + dr, start_c + dc).Address.replace('$', '')}"
+                                    if (sl, loc) not in seen:
+                                        seen.add((sl, loc))
+                                        slots.append({"slot": sl, "location": loc, "current_text": val[:120]})
+
+            for nm in wb.Names:
+                try:
+                    rng = nm.RefersToRange
+                    if int(rng.Cells.CountLarge) == 1:
+                        nm_str = str(nm.Name).split("!")[-1]
+                        loc = f"named_range:{nm_str}"
+                        if (nm_str, loc) not in seen:
+                            seen.add((nm_str, loc))
+                            slots.append({"slot": nm_str, "location": loc, "current_text": str(rng.Value or "")[:120]})
+                except Exception:
+                    continue
+
+            return {
+                "slot_count": len(slots),
+                "unique_slots": sorted({s["slot"] for s in slots}),
+                "slots": slots,
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run), timeout_s=30.0)
+
+    def fill_template(self, target: TargetInfo, doc_key: str, *, values: dict[str, Any], preserve_unmatched: bool = True) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key)
+            filled: list[str] = []
+            remaining: set[str] = set()
+
+            for nm in wb.Names:
+                try:
+                    nm_str = str(nm.Name).split("!")[-1]
+                    if nm_str in values:
+                        rng = nm.RefersToRange
+                        if int(rng.Cells.CountLarge) == 1 and not bool(rng.HasFormula):
+                            rng.Value = values[nm_str]
+                            if nm_str not in filled:
+                                filled.append(nm_str)
+                except Exception:
+                    continue
+
+            for ws in wb.Worksheets:
+                used = ws.UsedRange
+                start_r, start_c = int(used.Row), int(used.Column)
+                rows_n, cols_n = int(used.Rows.Count), int(used.Columns.Count)
+                for r0 in range(start_r, start_r + rows_n, 1000):
+                    r1 = min(start_r + rows_n - 1, r0 + 999)
+                    for r in range(r0, r1 + 1):
+                        for c in range(start_c, start_c + cols_n):
+                            cell = ws.Cells(r, c)
+                            val = cell.Value
+                            if not isinstance(val, str) or "{{" not in val or bool(cell.HasFormula):
+                                continue
+                            exact = extract_slots_from_text(val)
+                            if len(exact) == 1 and val.strip() in (f"{{{{{exact[0]}}}}}", f"{{{{ {exact[0]} }}}}") and exact[0] in values:
+                                cell.Value = values[exact[0]]
+                                if exact[0] not in filled:
+                                    filled.append(exact[0])
+                                continue
+                            new_txt, matched, rem = replace_slots_in_text(val, values)
+                            if matched:
+                                cell.Value = new_txt
+                                for m in matched:
+                                    if m not in filled:
+                                        filled.append(m)
+                            remaining.update(rem)
+            unmatched = [k for k in values if k not in filled]
+            return {
+                "filled_count": len(filled),
+                "matched_slots": filled,
+                "unmatched_keys": unmatched,
+                "remaining_slots": sorted(remaining),
+                "verified": True,
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run), timeout_s=30.0)
+
+    def audit_workbook(self, target: TargetInfo, doc_key: str, *, sheet: str | None = None) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            app_obj, wb = self._resolve_wb(target, doc_key, allow_protected_read=True)
+            app_obj.Calculate()
+            sheets_to_audit = [self._get_sheet(wb, sheet)] if sheet else list(wb.Worksheets)
+            all_issues: list[dict[str, Any]] = []
+
+            for ws in sheets_to_audit:
+                used = ws.UsedRange
+                start_r, start_c = int(used.Row), int(used.Column)
+                rows_n, cols_n = int(used.Rows.Count), int(used.Columns.Count)
+                if rows_n * cols_n > 5000:
+                    # Bounded chunk audit: first 2000 rows max when huge
+                    rows_n = min(rows_n, 2000)
+                vals: list[list[Any]] = []
+                forms: list[list[Any]] = []
+                isf: list[list[bool]] = []
+                disps: list[list[str]] = []
+                for r in range(start_r, start_r + rows_n):
+                    vr, fr, ir, dr = [], [], [], []
+                    for c in range(start_c, start_c + cols_n):
+                        cell = ws.Cells(r, c)
+                        vr.append(cell.Value)
+                        fr.append(str(cell.Formula or ""))
+                        ir.append(bool(cell.HasFormula))
+                        dr.append(str(cell.Text or ""))
+                    vals.append(vr)
+                    forms.append(fr)
+                    isf.append(ir)
+                    disps.append(dr)
+                all_issues.extend(
+                    analyze_workbook_rows(
+                        str(ws.Name),
+                        vals,
+                        forms,
+                        isf,
+                        display_texts=disps,
+                        start_row=start_r,
+                        start_col=start_c,
+                    )
+                )
+
+            return {
+                "sheets_audited": [str(ws.Name) for ws in sheets_to_audit],
+                "issue_count": len(all_issues),
+                "issues": all_issues[:100],
+                "healthy": len(all_issues) == 0,
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run), timeout_s=45.0)
+
+    def audit_page_layout(self, target: TargetInfo, doc_key: str, *, output_dir: str, max_pages: int = 5) -> dict[str, Any]:
+        out_dir = Path(output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        temp_pdf = out_dir / "_layout_audit_excel.pdf"
+
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key, allow_protected_read=True)
+            v_breaks: dict[str, int] = {}
+            clipped_cells: list[str] = []
+            for ws in wb.Worksheets:
+                try:
+                    v_breaks[str(ws.Name)] = int(ws.VPageBreaks.Count)
+                except Exception:
+                    v_breaks[str(ws.Name)] = 0
+                used = ws.UsedRange
+                if int(used.Cells.CountLarge) <= 5000:
+                    for cell in used:
+                        txt = str(cell.Text or "").strip()
+                        if len(txt) >= 3 and set(txt) == {"#"}:
+                            clipped_cells.append(f"{ws.Name}!{str(cell.Address).replace('$', '')}")
+            wb.ExportAsFixedFormat(Type=XL_TYPE_PDF, Filename=str(temp_pdf))
+            page_stats = render_pdf_pages_and_stats(temp_pdf, out_dir, max_pages=max_pages)
+            return {
+                "horizontal_page_split_breaks": v_breaks,
+                "narrow_column_clipped_cells": clipped_cells[:50],
+                **page_stats,
+            }
+
+        try:
+            return self._exec.run(lambda: call_with_busy_retry(_run), timeout_s=45.0)
+        finally:
+            if temp_pdf.exists():
+                try:
+                    temp_pdf.unlink()
+                except Exception:
+                    pass
 
     def close_target(self, target: TargetInfo, doc_key: str, save_changes: bool, discard_unsaved: bool) -> dict[str, Any]:
         def _run() -> dict[str, Any]:

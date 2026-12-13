@@ -6,7 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/vijay-ps/OfficePilot-MCP)](https://github.com/vijay-ps/OfficePilot-MCP/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Platform Windows](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#requirements)
-[![MCP Tools](https://img.shields.io/badge/MCP%20tools-49-6E56CF.svg)](docs/TOOLS.md)
+[![MCP Tools](https://img.shields.io/badge/MCP%20tools-53-6E56CF.svg)](docs/TOOLS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **OfficePilot MCP** controls **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOffice** (**Writer**, **Calc**, **Impress**) locally on Windows over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/). Runs **headless in the background by default** to avoid window clutter, or attaches **visibly in place** to the documents you already have open side by side.
@@ -28,11 +28,13 @@
 | **Headless background mode (`open_document`)** | Word, Excel, PowerPoint | Writer, Calc, Impress |
 | **Live visible window attach (`list_targets`, `open_visible`)** | Word, Excel, PowerPoint | Writer, Calc, Impress (`--accept` port `2002`) |
 | **Preview-before-apply (`prepare_changes` / `apply_changes`)** | Yes (fingerprint-guarded) | Yes (fingerprint-guarded) |
-| **Safe undo (`undo_last`)** | Word `UndoRecord`; Excel & PowerPoint snapshots | Writer, Calc, Impress (`XUndoManager` + guards) |
-| **>5,000-cell spreadsheet summary (`summarize_range`)** | Excel (chunked) | Calc (chunked) |
-| **Comments & Track Changes (`manage_comments_and_changes`)** | Word & Excel comments; Word Track Changes | Writer comments & Record Changes; Calc cell comments |
+| **Template slot filling (`inspect_template_slots`, `fill_template`)** | Word (`{{slot}}` & `ContentControls`), Excel (`NamedRanges`), PowerPoint | Writer, Calc (`NamedRanges`), Impress |
+| **Workbook model audit (`audit_workbook`) & page PNG audit (`audit_page_layout`)** | Excel model audit; Word & Excel PDF->PNG overflow audit | Calc model audit; Writer & Calc PDF->PNG audit |
+| **Safe undo (`undo_last`)** | Word `UndoRecord`; Excel writes/formats & PowerPoint shapes/slides snapshots | Writer, Calc, Impress (`XUndoManager` + guards) |
+| **>5,000-cell spreadsheet summary (`summarize_range`) & `AutoFit` / Freeze Panes** | Excel (chunked, `autofit`, `freeze_panes`) | Calc (chunked, `autofit`, `freeze_panes`) |
+| **Comments & Track Changes (`manage_comments_and_changes`)** | Word & Excel comments; Word Track Changes + accept/reject | Writer comments, Record Changes & accept/reject all; Calc cell comments |
 | **Conditional formatting & PivotTables** | Excel (`add_conditional_formatting`, `create_pivot_table`) | Calc (comparison rules, color scales, data bars, DataPilot pivots) |
-| **Slide transitions, animations & PNG visual audit** | PowerPoint (`set_slide_effects`, `audit_slide_visuals`) | Impress transitions, entrance animations, PNG audit, and native charts |
+| **Slide transitions, animations, auto-fix & PNG visual audit** | PowerPoint (`set_slide_effects`, `audit_slide_visuals` `suggested_fixes`) | Impress transitions, entrance animations, native charts & PNG auto-fix audit |
 | **Read-only Protected View & UIA `inspect_dialog`** | Yes (no prompt/security bypass) | N/A |
 
 ---
@@ -43,7 +45,7 @@
 - **Never Edits the Wrong Window:** Binds explicitly by process/window identity and region SHA-256 fingerprints—changing window focus or editing manually never gets overwritten (`TARGET_CHANGED`, `AMBIGUOUS_TARGET`).
 - **Preview & Snapshot Recovery:** Stage multi-step diffs cleanly with `prepare_changes` -> `inspect_changes` -> `apply_changes`, track multi-app runs in `list_task_history`, and undo supported changes via `undo_last` or `recover_task` (automatically refusing if you edited manually afterward).
 - **Large Sheet & Visual Safety:** Bounded reads keep context lean; `summarize_range` aggregates `>5,000`-cell tables in chunks, and `audit_slide_visuals` renders slide PNGs to catch low contrast, overlapping shapes, or clipped text.
-- **Strictly Local & Native:** Runs locally over `stdio` with **49** Pydantic-validated tools, built-in Office/LibreOffice template & theme discovery (`list_builtin_templates`, `apply_builtin_template`), literal formula-injection protection, and folder allowlists (`OFFICE_MCP_ALLOWED_DIRS`).
+- **Strictly Local & Native:** Runs locally over `stdio` with **53** Pydantic-validated tools, **5** workflow MCP prompts, **2** documentation resources, built-in `.thmx`/`.potx`/`.otp` template & `{{slot}}` filling, literal formula-injection protection, and folder allowlists (`OFFICE_MCP_ALLOWED_DIRS`).
 
 ---
 
@@ -60,10 +62,12 @@
 ### Option 1: Run zero-install from PyPI with `uvx`
 
 ```powershell
+uvx officepilot-mcp doctor
+uvx officepilot-mcp init --client antigravity
 uvx officepilot-mcp --help
 ```
 
-*(Or install with `pip install officepilot-mcp`.)*
+*(Check installed suites via `doctor`, print a ready-to-paste client config via `init`, or install permanently with `pip install officepilot-mcp`.)*
 
 ### Option 2: Clone and run locally with `uv`
 
@@ -141,12 +145,12 @@ Configure a standard `stdio` MCP server using:
 
 | Page | What is in it |
 | --- | --- |
-| [Tool reference](docs/TOOLS.md) | All 49 tools, grouped by workflow stage with defaults and limits |
+| [Tool reference](docs/TOOLS.md) | All 53 tools, grouped by workflow stage with defaults and limits |
 | [Recipes](docs/RECIPES.md) | Headless vs. live workflows, preview loops, >5k summarization, visual audits |
 | [How it works](docs/ARCHITECTURE.md) | Architecture, COM STA & UNO isolation, security boundaries, layout |
 | [Errors and gotchas](docs/GOTCHAS.md) | All 17 `error.code` types and Office/LibreOffice behaviors worth knowing |
 | [Example prompts](examples/example_prompts.md) | Ready-to-run prompts across Word, Excel, PowerPoint, Writer, Calc, and Impress |
-| [Changelog](CHANGELOG.md) | Release notes (`0.1.0` – `0.6.1`) |
+| [Changelog](CHANGELOG.md) | Release notes (`0.1.0` – `0.7.0`) |
 
 ---
 
@@ -174,7 +178,7 @@ LibreOffice runs via a local loopback (`127.0.0.1`) UNO bridge (port `2003` with
 
 ## Glama MCP Listing
 
-Browse the indexed server card, inspect all 49 tools and quality score, or test tool schemas online via [MCP Inspector](https://glama.ai/mcp/inspector) on the [OfficePilot MCP Glama listing](https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP):
+Browse the indexed server card, inspect all 53 tools and quality score, or test tool schemas online via [MCP Inspector](https://glama.ai/mcp/inspector) on the [OfficePilot MCP Glama listing](https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP):
 
 <a href="https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP">
   <img width="380" height="200" src="https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP/badge" alt="OfficePilot MCP server" />

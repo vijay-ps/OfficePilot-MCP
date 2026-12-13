@@ -1,5 +1,15 @@
 # Changelog
 
+## `0.7.0`
+
+- **Template Slot Filling (`inspect_template_slots`, `fill_template`):** Discover and fill `{{slot}}` placeholders, Word `ContentControls`, and scalar Excel/Calc `NamedRanges` across all 6 apps while preserving fonts, headers/footers, logos, styles, and dependent formulas.
+- **Closed-Loop Layout & Workbook Audits (`audit_workbook`, `audit_page_layout`, upgraded `audit_slide_visuals`):**
+  - `audit_slide_visuals` now emits exact bounding-box `suggested_fixes` for both PowerPoint and Impress, paired with `format_shape` `left_pt`/`top_pt`/`width_pt`/`height_pt` coordinates to fix overlaps and out-of-bounds shapes cleanly.
+  - `audit_page_layout` exports Word/Writer/Excel/Calc documents to temporary PDFs, renders pages to PNGs via `pypdfium2` + Pillow, and checks overflowing Word tables, Excel page-split breaks, `###` narrow cells, and blank/low-contrast pages.
+  - `audit_workbook` audits Excel and Calc sheets for formula errors (`#REF!`, `#DIV/0!`, etc.), narrow `###` clipping, empty top-row column headers, and hardcoded numbers inside formula columns.
+- **Excel, Word & Undo Parity Upgrades:** Added `autofit`, `wrap_text`, and `font_size` on `format_range` (with format snapshot `undo_last` in Excel), `freeze_panes` / `unfreeze_panes` on `manage_sheet`, Word/Writer `headers_footers` inspect, safe `hyperlink_url` + TOC/field refresh on `insert_text`, `accept_all`/`reject_all`/`accept_revision`/`reject_revision` on `manage_comments_and_changes`, and snapshot `undo_last` for PowerPoint `format_shape`, inserted shapes/images/charts, and slide add/duplicate/reorder.
+- **MCP Prompts, Resources & Zero-Friction CLI (`53` Tools, `5` Prompts, `2` Resources):** Added 5 `@mcp.prompt()` workflow templates, 2 `@mcp.resource()` endpoints (`officepilot://capabilities`, `officepilot://safety-policy`), plus `officepilot-mcp doctor` and `officepilot-mcp init --client <name>` CLI subcommands.
+
 ## `0.6.1`
 
 - **Cross-Platform Introspection Safety:** Guarded Windows-only imports (`winreg`, `pywin32`, `pythoncom`, `pywintypes`, `win32gui`) and made `STACOMExecutor` thread startup lazy so `officepilot-mcp` / `office-mcp` starts cleanly over `stdio` for tool-schema introspection in Linux containers (including Glama Dockerfile builds) while returning `APP_NOT_INSTALLED` if Windows desktop automation is invoked outside Windows.

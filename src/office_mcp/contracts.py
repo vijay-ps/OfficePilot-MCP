@@ -178,7 +178,7 @@ class OpenDocumentInput(StrictInput):
 
 class InspectTargetInput(StrictInput):
     target_id: str = Field(..., min_length=1)
-    scope: Literal["summary", "selection", "paragraphs", "headings", "tables", "sheets", "named_ranges", "slides"] = "summary"
+    scope: Literal["summary", "selection", "paragraphs", "headings", "tables", "headers_footers", "sheets", "named_ranges", "slides"] = "summary"
     limit: int = Field(default=20, ge=1, le=200)
     offset: int = Field(default=0, ge=0)
 
@@ -215,6 +215,8 @@ class InsertTextInput(StrictInput):
     style: str | None = None
     list_type: Literal["bullet", "number"] | None = None
     page_break_before: bool = False
+    hyperlink_url: str | None = Field(default=None, description="Optional http/https/mailto URL to attach as a hyperlink (Word/Writer)")
+    refresh_fields: bool = Field(default=False, description="Refresh Word/Writer fields and TOCs after insertion")
     expected_fingerprint: str | None = None
 
 
@@ -294,16 +296,20 @@ class FormatRangeInput(StrictInput):
     range: str = Field(..., min_length=1)
     bold: bool | None = None
     italic: bool | None = None
+    font_size: float | None = Field(default=None, gt=1, le=200)
     fill_hex: str | None = Field(default=None, pattern=r"^#?[0-9A-Fa-f]{6}$")
     font_color_hex: str | None = Field(default=None, pattern=r"^#?[0-9A-Fa-f]{6}$")
     number_format: str | None = None
+    wrap_text: bool | None = None
+    autofit: bool = Field(default=False, description="Auto-fit columns and rows to eliminate ### clipping")
 
 
 class ManageSheetInput(StrictInput):
     target_id: str = Field(..., min_length=1)
-    operation: Literal["list", "add", "rename", "delete"]
+    operation: Literal["list", "add", "rename", "delete", "freeze_panes", "unfreeze_panes"]
     sheet: str = Field(..., min_length=1)
     new_name: str | None = None
+    freeze_cell: str | None = Field(default=None, description="Top-left scrollable cell such as A2 or B2 when freezing panes")
 
 
 class SortFilterRangeInput(StrictInput):
@@ -343,9 +349,10 @@ class SummarizeRangeInput(StrictInput):
 
 class ManageCommentsInput(StrictInput):
     target_id: str = Field(..., min_length=1)
-    operation: Literal["list", "add", "toggle_track_changes"]
+    operation: Literal["list", "add", "toggle_track_changes", "accept_all", "reject_all", "accept_revision", "reject_revision"]
     text: str | None = None
     paragraph_index: int | None = Field(default=None, ge=0)
+    revision_index: int | None = Field(default=None, ge=0, description="0-based revision index for accept_revision/reject_revision")
     sheet: str | None = None
     cell: str | None = None
     track_changes_enabled: bool | None = None
@@ -436,6 +443,10 @@ class FormatShapeInput(StrictInput):
     font_size: float | None = Field(default=None, gt=1, le=200)
     fill_hex: str | None = Field(default=None, pattern=r"^#?[0-9A-Fa-f]{6}$")
     font_color_hex: str | None = Field(default=None, pattern=r"^#?[0-9A-Fa-f]{6}$")
+    left_pt: float | None = Field(default=None, ge=0)
+    top_pt: float | None = Field(default=None, ge=0)
+    width_pt: float | None = Field(default=None, gt=0)
+    height_pt: float | None = Field(default=None, gt=0)
 
 
 class InsertSlideImageInput(StrictInput):
@@ -519,3 +530,25 @@ class ListBuiltinTemplatesInput(StrictInput):
 class ApplyBuiltinTemplateInput(StrictInput):
     target_id: str = Field(..., min_length=1)
     template_name: str = Field(..., min_length=1, description="Inbuilt Office theme/template name from list_builtin_templates")
+
+
+class InspectTemplateSlotsInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+
+
+class FillTemplateInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    values: dict[str, Any] = Field(..., description="Mapping of {{slot_name}}, ContentControl tag/title, or scalar named range to replacement value")
+    preserve_unmatched: bool = True
+    expected_fingerprint: str | None = None
+
+
+class AuditWorkbookInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    sheet: str | None = Field(default=None, description="Optional single sheet name; omits to audit all sheets")
+
+
+class AuditPageLayoutInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    output_dir: str = Field(..., min_length=1, description="Permitted local folder to store exported PDF/PNG page checks")
+    max_pages: int = Field(default=5, ge=1, le=20)

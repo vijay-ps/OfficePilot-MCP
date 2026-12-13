@@ -129,6 +129,10 @@ def test_fastmcp_registers_all_tools() -> None:
         "insert_slide_chart",
         "set_slide_effects",
         "audit_slide_visuals",
+        "inspect_template_slots",
+        "fill_template",
+        "audit_workbook",
+        "audit_page_layout",
         "prepare_changes",
         "inspect_changes",
         "apply_changes",
@@ -139,7 +143,9 @@ def test_fastmcp_registers_all_tools() -> None:
         "recover_task",
     ):
         assert required in names
-    assert len(names) == 49
+    assert len(names) == 53
+    assert len(mcp._prompt_manager.list_prompts()) == 5
+    assert len(mcp._resource_manager.list_resources()) == 2
 
 
 def test_v2_headless_defaults_and_capabilities() -> None:
@@ -212,7 +218,7 @@ def test_server_imports_and_introspects_without_win32() -> None:
     res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
     payload = json.loads(res.stdout.strip())
     assert payload == {
-        "tools": 49,
+        "tools": 53,
         "targets_ok": True,
         "templates_ok": True,
         "open_err": "APP_NOT_INSTALLED",

@@ -262,6 +262,11 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         scope = req.get("scope", "paragraphs")
         offset = int(req.get("offset", 0))
         limit = int(req.get("limit", 20))
+        if scope == "headers_footers":
+            pstyle = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+            hdr = pstyle.HeaderText.getString() if getattr(pstyle, "HeaderIsOn", False) else ""
+            ftr = pstyle.FooterText.getString() if getattr(pstyle, "FooterIsOn", False) else ""
+            return {"ok": True, "scope": "headers_footers", "sections": [{"section": 1, "header": hdr, "footer": ftr}]}
         if scope == "selection":
             sel = doc.getCurrentController().getSelection()
             txt = sel.getByIndex(0).getString() if sel.getCount() > 0 else ""
@@ -385,13 +390,23 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         text_obj.insertString(cur, txt, False)
         styled = text_obj.createTextCursorByRange(start_pos)
         styled.gotoRange(cur.getEnd(), True)
+        if req.get("hyperlink_url"):
+            styled.HyperLinkURL = str(req["hyperlink_url"]).strip()
         if req.get("style"):
             styled.ParaStyleName = req["style"]
         if req.get("list_type") == "number":
             styled.NumberingStyleName = "Numbering 123"
         elif req.get("list_type") == "bullet":
             styled.NumberingStyleName = "List 1"
-        return {"ok": True, "inserted_chars": len(txt)}
+        if req.get("refresh_fields"):
+            try:
+                doc.getTextFields().refresh()
+                idxs = doc.getDocumentIndexes()
+                for i in range(idxs.getCount()):
+                    idxs.getByIndex(i).update()
+            except Exception:
+                pass
+        return {"ok": True, "inserted_chars": len(txt), "hyperlink_url": req.get("hyperlink_url"), "fields_refreshed": bool(req.get("refresh_fields"))}
 
     if action == "writer_format":
         from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE  # type: ignore
@@ -503,6 +518,20 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         if op == "toggle_track_changes":
             doc.RecordChanges = bool(True if req.get("track_changes_enabled") is None else req["track_changes_enabled"])
             return {"ok": True, "track_revisions": bool(doc.RecordChanges)}
+        if op in ("accept_all", "reject_all", "accept_revision", "reject_revision"):
+            redlines = doc.getRedlines()
+            count = int(redlines.getCount()) if redlines is not None else 0
+            if op in ("accept_revision", "reject_revision"):
+                return {"ok": False, "error_code": "UNSUPPORTED_CAPABILITY", "message": "LibreOffice Writer UNO only supports accept_all / reject_all tracked changes; per-index revision accept/reject is not exposed."}
+            import uno  # type: ignore
+
+            local_ctx = uno.getComponentContext()
+            disp = local_ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.DispatchHelper", local_ctx)
+            frame = doc.getCurrentController().getFrame()
+            cmd = ".uno:AcceptAllTrackedChanges" if op == "accept_all" else ".uno:RejectAllTrackedChanges"
+            disp.executeDispatch(frame, cmd, "", 0, ())
+            rem = int(doc.getRedlines().getCount()) if doc.getRedlines() is not None else 0
+            return {"ok": True, "previous_count": count, "remaining_revisions": rem, "verified": True}
         if op == "add":
             ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
             ann.Author = "Office MCP"
@@ -646,10 +675,14 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
             cell_range.CharWeight = 150.0 if req["bold"] else 100.0
         if req.get("italic") is not None:
             cell_range.CharPosture = ITALIC if req["italic"] else SLANT_NONE
+        if req.get("font_size") is not None:
+            cell_range.CharHeight = float(req["font_size"])
         if req.get("fill_hex") is not None:
             cell_range.CellBackColor = _rgb_hex_to_int(req["fill_hex"])
         if req.get("font_color_hex") is not None:
             cell_range.CharColor = _rgb_hex_to_int(req["font_color_hex"])
+        if req.get("wrap_text") is not None:
+            cell_range.IsTextWrapped = bool(req["wrap_text"])
         if req.get("number_format") is not None:
             nf = doc.getNumberFormats()
             loc = Locale("en", "US", "")
@@ -657,6 +690,16 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
             if key == -1:
                 key = nf.addNew(req["number_format"], loc)
             cell_range.NumberFormat = key
+        if req.get("autofit"):
+            try:
+                cols = cell_range.getColumns()
+                for idx in range(cols.getCount()):
+                    cols.getByIndex(idx).OptimalWidth = True
+                rows = cell_range.getRows()
+                for idx in range(rows.getCount()):
+                    rows.getByIndex(idx).OptimalHeight = True
+            except Exception:
+                pass
         return {"ok": True}
 
     if action == "calc_manage_sheet":
@@ -674,6 +717,21 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         if op == "delete":
             sheets.removeByName(sh)
             return {"ok": True, "deleted_sheet": sh}
+        if op in ("freeze_panes", "unfreeze_panes"):
+            ctrl = doc.getCurrentController()
+            ctrl.setActiveSheet(sheets.getByName(sh))
+            if op == "unfreeze_panes":
+                ctrl.freezeAtPosition(0, 0)
+                return {"ok": True, "sheet": sh, "operation": "unfreeze_panes", "verified": True}
+            cell_ref = (req.get("freeze_cell") or "A2").strip().upper()
+            col_part = "".join(ch for ch in cell_ref if ch.isalpha()) or "A"
+            row_part = "".join(ch for ch in cell_ref if ch.isdigit()) or "2"
+            col_idx = 0
+            for ch in col_part:
+                col_idx = col_idx * 26 + (ord(ch) - 64)
+            row_idx = max(0, int(row_part) - 1)
+            ctrl.freezeAtPosition(max(0, col_idx - 1), row_idx)
+            return {"ok": True, "sheet": sh, "operation": "freeze_panes", "freeze_cell": cell_ref, "verified": True}
 
     if action == "calc_sort_filter":
         from com.sun.star.beans import PropertyValue  # type: ignore
@@ -784,6 +842,7 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "shape_id": int(sh_id)}
 
     if action == "impress_format_shape":
+        from com.sun.star.awt import Point, Size  # type: ignore
         from com.sun.star.drawing.FillStyle import SOLID  # type: ignore
 
         page = find_slide(doc, int(req["slide_id"]))
@@ -797,6 +856,16 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
             shp.CharHeight = float(req["font_size"])
         if req.get("font_color_hex") is not None:
             shp.CharColor = _rgb_hex_to_int(req["font_color_hex"])
+        if req.get("left_pt") is not None or req.get("top_pt") is not None:
+            pos = shp.getPosition()
+            nx = int(float(req["left_pt"]) * PT_TO_HMM) if req.get("left_pt") is not None else pos.X
+            ny = int(float(req["top_pt"]) * PT_TO_HMM) if req.get("top_pt") is not None else pos.Y
+            shp.setPosition(Point(nx, ny))
+        if req.get("width_pt") is not None or req.get("height_pt") is not None:
+            sz = shp.getSize()
+            nw = int(float(req["width_pt"]) * PT_TO_HMM) if req.get("width_pt") is not None else sz.Width
+            nh = int(float(req["height_pt"]) * PT_TO_HMM) if req.get("height_pt") is not None else sz.Height
+            shp.setSize(Size(nw, nh))
         return {"ok": True}
 
     if action == "impress_insert_shape":
@@ -858,6 +927,172 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
                 chart_doc.HasMainTitle = True
                 chart_doc.getTitle().String = str(req["title"])
         return {"ok": True, "shape_id": shape_id(doc, shp), "chart_type": req.get("chart_type", "column"), "verified": True}
+
+    if action == "writer_dump_texts":
+        paras = [el.getString() for el in _iter_writer_paragraphs(doc)]
+        pstyle = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        hdr = pstyle.HeaderText.getString() if getattr(pstyle, "HeaderIsOn", False) else ""
+        ftr = pstyle.FooterText.getString() if getattr(pstyle, "FooterIsOn", False) else ""
+        return {"ok": True, "paragraphs": paras, "header": hdr, "footer": ftr}
+
+    if action == "writer_fill_slots":
+        replacements = req.get("replacements") or {}
+        filled = []
+        pstyle = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        for pat, rep in replacements.items():
+            sd = doc.createReplaceDescriptor()
+            sd.setSearchString(pat)
+            sd.setReplaceString(rep)
+            sd.SearchCaseSensitive = True
+            cnt = int(doc.replaceAll(sd))
+            if getattr(pstyle, "HeaderIsOn", False):
+                ht = pstyle.HeaderText.getString()
+                if pat in ht:
+                    pstyle.HeaderText.setString(ht.replace(pat, rep))
+                    cnt += 1
+            if getattr(pstyle, "FooterIsOn", False):
+                ft = pstyle.FooterText.getString()
+                if pat in ft:
+                    pstyle.FooterText.setString(ft.replace(pat, rep))
+                    cnt += 1
+            if cnt > 0:
+                filled.append(pat)
+        return {"ok": True, "replaced_patterns": filled}
+
+    if action == "calc_dump_sheet":
+        from com.sun.star.table.CellContentType import FORMULA as CT_FORMULA  # type: ignore
+
+        doc.calculateAll()
+        names = [req["sheet"]] if req.get("sheet") else list(doc.getSheets().getElementNames())
+        dumped = []
+        for s_name in names:
+            sheet = doc.getSheets().getByName(s_name)
+            cur = sheet.createCursor()
+            cur.gotoStartOfUsedArea(False)
+            cur.gotoEndOfUsedArea(True)
+            addr = cur.getRangeAddress()
+            sc, ec = int(addr.StartColumn), int(addr.EndColumn)
+            sr, er = int(addr.StartRow), min(int(addr.EndRow), int(addr.StartRow) + 1999)
+            rng = sheet.getCellRangeByPosition(sc, sr, ec, er)
+            vals = [list(r) for r in rng.getDataArray()]
+            forms = [list(r) for r in rng.getFormulaArray()]
+            isf = [
+                [
+                    isinstance(f, str) and f.startswith("=") and rng.getCellByPosition(c_i, r_i).getType() == CT_FORMULA
+                    for c_i, f in enumerate(r)
+                ]
+                for r_i, r in enumerate(forms)
+            ]
+            disps = [[rng.getCellByPosition(c_i, r_i).getString() for c_i in range(len(r))] for r_i, r in enumerate(vals)]
+            dumped.append(
+                {
+                    "sheet": s_name,
+                    "start_row": sr + 1,
+                    "start_col": sc + 1,
+                    "values": vals,
+                    "formulas": forms,
+                    "has_formula": isf,
+                    "display_texts": disps,
+                }
+            )
+        named = {}
+        for nm in doc.NamedRanges.getElementNames():
+            try:
+                ref_cells = doc.NamedRanges.getByName(nm).getReferredCells()
+                named[nm] = ref_cells.getCellByPosition(0, 0).getString()
+            except Exception:
+                named[nm] = ""
+        return {"ok": True, "sheets": dumped, "named_ranges": named}
+
+    if action == "calc_fill_slots":
+        from com.sun.star.table.CellContentType import FORMULA as CT_FORMULA  # type: ignore
+
+        values = req.get("values") or {}
+        str_replacements = req.get("replacements") or {}
+        filled = []
+        for nm in doc.NamedRanges.getElementNames():
+            if nm in values:
+                try:
+                    rc = doc.NamedRanges.getByName(nm).getReferredCells()
+                    if rc.getRows().getCount() == 1 and rc.getColumns().getCount() == 1:
+                        c0 = rc.getCellByPosition(0, 0)
+                        if c0.getType() != CT_FORMULA:
+                            v = values[nm]
+                            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                                c0.setValue(float(v))
+                            else:
+                                c0.setString("" if v is None else str(v))
+                            if nm not in filled:
+                                filled.append(nm)
+                except Exception:
+                    pass
+        for s_name in doc.getSheets().getElementNames():
+            sheet = doc.getSheets().getByName(s_name)
+            cur = sheet.createCursor()
+            cur.gotoStartOfUsedArea(False)
+            cur.gotoEndOfUsedArea(True)
+            addr = cur.getRangeAddress()
+            sc, ec = int(addr.StartColumn), int(addr.EndColumn)
+            sr, er = int(addr.StartRow), min(int(addr.EndRow), int(addr.StartRow) + 1999)
+            rng = sheet.getCellRangeByPosition(sc, sr, ec, er)
+            for r_i in range(er - sr + 1):
+                for c_i in range(ec - sc + 1):
+                    cell = rng.getCellByPosition(c_i, r_i)
+                    if cell.getType() == CT_FORMULA:
+                        continue
+                    txt = cell.getString()
+                    if "{{" not in txt:
+                        continue
+                    new_t = txt
+                    for pat, rep in str_replacements.items():
+                        if pat in new_t:
+                            new_t = new_t.replace(pat, rep)
+                            key_name = pat.strip("{} ").strip()
+                            if key_name not in filled:
+                                filled.append(key_name)
+                    if new_t != txt:
+                        cell.setString(new_t)
+        return {"ok": True, "matched_slots": filled}
+
+    if action == "impress_fill_slots":
+        str_replacements = req.get("replacements") or {}
+        filled = []
+        pages = doc.getDrawPages()
+        for i in range(pages.getCount()):
+            page = pages.getByIndex(i)
+            for j in range(page.getCount()):
+                shp = page.getByIndex(j)
+                if not hasattr(shp, "getString") or not hasattr(shp, "setString"):
+                    continue
+                txt = shp.getString() or ""
+                if "{{" not in txt:
+                    continue
+                new_t = txt
+                for pat, rep in str_replacements.items():
+                    if pat in new_t:
+                        new_t = new_t.replace(pat, rep)
+                        key_name = pat.strip("{} ").strip()
+                        if key_name not in filled:
+                            filled.append(key_name)
+                if new_t != txt:
+                    shp.setString(new_t)
+            try:
+                notes_pg = page.getNotesPage()
+                if notes_pg.getCount() >= 2:
+                    ntxt = notes_pg.getByIndex(1).getString() or ""
+                    if "{{" in ntxt:
+                        new_n = ntxt
+                        for pat, rep in str_replacements.items():
+                            if pat in new_n:
+                                new_n = new_n.replace(pat, rep)
+                                key_name = pat.strip("{} ").strip()
+                                if key_name not in filled:
+                                    filled.append(key_name)
+                        if new_n != ntxt:
+                            notes_pg.getByIndex(1).setString(new_n)
+            except Exception:
+                pass
+        return {"ok": True, "matched_slots": filled}
 
     return {"ok": False, "error_code": "UNSUPPORTED_CAPABILITY", "message": f"Action '{action}' is not implemented in UNO worker."}
 

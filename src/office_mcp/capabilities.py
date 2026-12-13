@@ -27,6 +27,9 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                     "set_page_layout",
                     "manage_comments_and_changes",
                     "apply_builtin_template",
+                    "inspect_template_slots",
+                    "fill_template",
+                    "audit_page_layout",
                     "save_target",
                     "save_as",
                     "export_pdf",
@@ -64,6 +67,10 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                     "add_conditional_formatting",
                     "create_pivot_table",
                     "apply_builtin_template",
+                    "inspect_template_slots",
+                    "fill_template",
+                    "audit_workbook",
+                    "audit_page_layout",
                     "save_target",
                     "save_as",
                     "export_pdf",
@@ -99,6 +106,8 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                     "set_slide_effects",
                     "audit_slide_visuals",
                     "apply_builtin_template",
+                    "inspect_template_slots",
+                    "fill_template",
                     "save_target",
                     "save_as",
                     "export_pdf",
@@ -138,6 +147,9 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
             "insert_image",
             "set_page_layout",
             "manage_comments_and_changes",
+            "inspect_template_slots",
+            "fill_template",
+            "audit_page_layout",
             "save_target",
             "save_as",
             "export_pdf",
@@ -170,7 +182,15 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
             "apply_changes",
             "discard_changes",
         ]
-        base_lo["supported_operations"] += ["manage_comments_and_changes", "create_pivot_table", "add_conditional_formatting"]
+        base_lo["supported_operations"] += [
+            "manage_comments_and_changes",
+            "create_pivot_table",
+            "add_conditional_formatting",
+            "inspect_template_slots",
+            "fill_template",
+            "audit_workbook",
+            "audit_page_layout",
+        ]
         base_lo["unsupported_operations"] = ["inspect_dialog"]
         base_lo["notes"].append("Calc supports list/add comments, toggle_track_changes, conditional formatting, and DataPilot pivots (when Change Recording is off); undo_last uses guarded XUndoManager contexts when undoable.")
     elif app == AppName.IMPRESS:
@@ -193,7 +213,12 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
             "apply_changes",
             "discard_changes",
         ]
-        base_lo["supported_operations"] += ["set_slide_effects", "audit_slide_visuals"]
+        base_lo["supported_operations"] += [
+            "set_slide_effects",
+            "audit_slide_visuals",
+            "inspect_template_slots",
+            "fill_template",
+        ]
         base_lo["unsupported_operations"] = ["inspect_dialog"]
         base_lo["notes"].append("Impress slide and shape IDs stay stable within the active UNO worker session; set_slide_effects refuses undo_last when native undo is unavailable.")
     return base_lo
