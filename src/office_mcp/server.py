@@ -657,7 +657,7 @@ class OfficeMCPService:
         return self._call_app_method(
             "manage_comments_and_changes",
             p.target_id,
-            (AppName.WORD, AppName.WRITER, AppName.EXCEL),
+            (AppName.WORD, AppName.WRITER, AppName.EXCEL, AppName.CALC),
             "manage_comments_and_changes",
             p.sheet or (f"paragraph:{p.paragraph_index}" if p.paragraph_index is not None else "document"),
             None,
@@ -789,7 +789,7 @@ class OfficeMCPService:
         return self._call_app_method(
             "manage_comments_and_changes",
             p.target_id,
-            (AppName.WORD, AppName.WRITER, AppName.EXCEL),
+            (AppName.WORD, AppName.WRITER, AppName.EXCEL, AppName.CALC),
             "manage_comments_and_changes",
             p.sheet or (f"paragraph:{p.paragraph_index}" if p.paragraph_index is not None else "document"),
             None,
@@ -1235,7 +1235,7 @@ def manage_comments_and_changes(params: ManageCommentsInput) -> str:
 
 @mcp.tool(name="add_conditional_formatting", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def add_conditional_formatting(params: ConditionalFormatInput) -> str:
-    """Add conditional formatting rules (greater_than, less_than, between, color_scale, data_bar) in Excel."""
+    """Add conditional formatting rules (greater_than, less_than, between, color_scale, data_bar) in Excel or Calc."""
     return _json(_service.add_conditional_formatting(params))
 
 

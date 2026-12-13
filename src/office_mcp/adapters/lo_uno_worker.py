@@ -194,6 +194,12 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "items": items}
 
     doc = _find_doc(desktop, req["doc_key"], port)
+    if __package__:
+        from .lo_features import OPERATIONS
+    else:
+        from lo_features import OPERATIONS
+    if action in OPERATIONS:
+        return OPERATIONS[action](doc, req)
 
     # --- Lifecycle ---
     if action == "save":

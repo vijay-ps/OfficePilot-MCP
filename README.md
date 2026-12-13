@@ -1,5 +1,6 @@
 # Office Suite MCP
 
+[![Windows CI](https://github.com/vijay-ps/Office-Suite-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/vijay-ps/Office-Suite-MCP/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/vijay-ps/Office-Suite-MCP)](https://github.com/vijay-ps/Office-Suite-MCP/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Platform Windows](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#requirements)
@@ -25,9 +26,9 @@ Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOf
 | **Preview-before-apply (`prepare_changes` / `apply_changes`)** | Yes (fingerprint-guarded) | Yes (fingerprint-guarded) |
 | **Safe undo (`undo_last`)** | Word `UndoRecord`; Excel & PowerPoint snapshots | Writer, Calc, Impress (`XUndoManager` + guards) |
 | **>5,000-row spreadsheet summary (`summarize_range`)** | Excel (chunked) | Calc (chunked) |
-| **Comments & Track Changes (`manage_comments_and_changes`)** | Word & Excel comments; Word Track Changes | Writer comments & Record Changes |
-| **Conditional formatting & PivotTables** | Excel (`add_conditional_formatting`, `create_pivot_table`) | Not yet implemented |
-| **Slide transitions, animations & PNG visual audit** | PowerPoint (`set_slide_effects`, `audit_slide_visuals`) | Native Impress charts supported (`insert_slide_chart`) |
+| **Comments & Track Changes (`manage_comments_and_changes`)** | Word & Excel comments; Word Track Changes | Writer comments & Record Changes; Calc cell comments |
+| **Conditional formatting & PivotTables** | Excel (`add_conditional_formatting`, `create_pivot_table`) | Calc (comparison rules, color scales, data bars, DataPilot pivots) |
+| **Slide transitions, animations & PNG visual audit** | PowerPoint (`set_slide_effects`, `audit_slide_visuals`) | Impress transitions, entrance animations, PNG audit, and native charts |
 | **Read-only Protected View & UIA `inspect_dialog`** | Yes (no prompt/security bypass) | N/A |
 
 ---

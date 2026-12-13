@@ -47,7 +47,7 @@ All document suites support Word and LibreOffice Writer unless noted.
 | `edit_table` | `(target_id, table_index, operation="add_row", row_data=[...], repeat_header_row=False)` | Appends a row to an existing table by 0-based `table_index` and optionally repeats the header row. |
 | `insert_image` | `(target_id, local_path, anchor="selection", paragraph_index=None, width_pt=None, height_pt=None, alt_text=None)` | Embeds a local image from an allowed folder with optional dimensions (`pt`) and alt text. |
 | `set_page_layout` | `(target_id, orientation=None, margin_top_pt=None, margin_bottom_pt=None, margin_left_pt=None, margin_right_pt=None, header_text=None, footer_text=None)` | Configures `"portrait"`/`"landscape"` orientation, page margins (`0..300 pt`), and primary header/footer text. |
-| `manage_comments_and_changes` | `(target_id, operation, text=None, paragraph_index=None, sheet=None, cell=None, track_changes_enabled=None)` | Lists or adds comments (`"list"`, `"add"`), and toggles Track Changes (`"toggle_track_changes"`) on Word/Writer. *(Excel supports `"list"` and `"add"` cell comments.)* |
+| `manage_comments_and_changes` | `(target_id, operation, text=None, paragraph_index=None, sheet=None, cell=None, track_changes_enabled=None)` | Lists or adds comments (`"list"`, `"add"`), and toggles Track Changes (`"toggle_track_changes"`) on Word/Writer. *(Excel and Calc support `"list"` and `"add"` cell comments.)* |
 
 ---
 
@@ -65,8 +65,8 @@ Cell limits: direct reads (`read_range`) and writes (`write_range`) are bounded 
 | `sort_filter_range` | `(target_id, sheet, range, sort_column=None, ascending=True, has_header=True, filter_column=None, filter_criteria=None, clear_filter=False)` | Sorts by column letter/name and applies/clears AutoFilter criteria. |
 | `create_chart` | `(target_id, sheet, source_range, chart_type, title=None, destination_cell=None)` | Creates an embedded `"column"`, `"bar"`, `"line"`, or `"pie"` chart on the worksheet. |
 | `recalculate` | `(target_id, sheet=None)` | Triggers recalculation on a sheet or entire workbook and reports formula errors (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#N/A`, `#NUM!`). |
-| `add_conditional_formatting` | `(target_id, sheet, range, rule_type="greater_than", value1=None, value2=None, fill_hex="#FCE4D6", font_color_hex=None)` | Adds `"greater_than"`, `"less_than"`, `"between"`, `"color_scale"`, or `"data_bar"` conditional rules. *(Microsoft Excel)* |
-| `create_pivot_table` | `(target_id, source_sheet, source_range, dest_sheet, dest_cell="A3", row_fields=[...], data_field, agg_func="sum", table_name="OfficeMCPPivot")` | Builds a native PivotTable from a bounded source range (`agg_func`: `"sum"`, `"count"`, `"average"`). *(Microsoft Excel)* |
+| `add_conditional_formatting` | `(target_id, sheet, range, rule_type="greater_than", value1=None, value2=None, fill_hex="#FCE4D6", font_color_hex=None)` | Adds `"greater_than"`, `"less_than"`, `"between"`, `"color_scale"`, or `"data_bar"` conditional rules. *(Excel and Calc)* |
+| `create_pivot_table` | `(target_id, source_sheet, source_range, dest_sheet, dest_cell="A3", row_fields=[...], data_field, agg_func="sum", table_name="OfficeMCPPivot")` | Builds a native PivotTable from a bounded source range (`agg_func`: `"sum"`, `"count"`, `"average"`). *(Excel and Calc)* |
 
 ---
 
@@ -83,8 +83,8 @@ PowerPoint slides are addressed by persistent `slide_id` (derived from `SlideID`
 | `insert_slide_image` | `(target_id, slide_id, local_path, left_pt=72.0, top_pt=120.0, width_pt=360.0, height_pt=240.0)` | Places an allowed local image at exact point coordinates. |
 | `insert_slide_shape` | `(target_id, slide_id, shape_type="textbox", left_pt=72.0, top_pt=120.0, width_pt=360.0, height_pt=120.0, text=None)` | Inserts a `"textbox"`, `"rectangle"`, `"rounded_rectangle"`, or `"oval"` with optional text. |
 | `insert_slide_chart` | `(target_id, slide_id, categories, values, chart_type="column", series_name="Values", title=None, left_pt=320.0, top_pt=130.0, width_pt=360.0, height_pt=240.0)` | Inserts a native editable `"column"`, `"bar"`, `"line"`, or `"pie"` chart (`Shapes.AddChart2` in PowerPoint; UNO OLE2 Chart in Impress). |
-| `set_slide_effects` | `(target_id, slide_id, transition=None, duration_sec=0.75, shape_id=None, entrance_animation=None)` | Configures slide transition (`"none"`, `"fade"`, `"push"`, `"wipe"`) and/or shape entrance animation (`"appear"`, `"fade"`, `"fly_in"`). *(Microsoft PowerPoint)* |
-| `audit_slide_visuals` | `(target_id, output_dir, slide_id=None)` | Exports rendered slide PNGs (`960x540`) into a permitted folder and checks Pillow contrast standard deviation, shape overlap pairs, and out-of-bounds shapes. *(Microsoft PowerPoint)* |
+| `set_slide_effects` | `(target_id, slide_id, transition=None, duration_sec=0.75, shape_id=None, entrance_animation=None)` | Configures slide transition (`"none"`, `"fade"`, `"push"`, `"wipe"`) and/or shape entrance animation (`"appear"`, `"fade"`, `"fly_in"`). *(PowerPoint and Impress)* |
+| `audit_slide_visuals` | `(target_id, output_dir, slide_id=None)` | Exports rendered slide PNGs (PowerPoint: `960x540`; Impress: width `960`, preserving slide aspect ratio) into a permitted folder and checks Pillow contrast standard deviation, shape overlap pairs, and out-of-bounds shapes. *(PowerPoint and Impress)* |
 
 ---
 
@@ -107,3 +107,9 @@ PowerPoint slides are addressed by persistent `slide_id` (derived from `SlideID`
 | `run_workflow_plan` | `(name, steps, confirm_lossy_conversions=False, preview_first=False)` | Executes a DAG of `1..30` `WorkflowStepSpec` steps (`depends_on`, `source_target_id`, `source_region`, `transfer_mode`), checking source freshness before dependent writes and recording task history. |
 | `list_task_history` | `(task_id=None, limit=20)` | Lists logical multi-app tasks with per-operation outcomes, before/after state, verification status, and available recovery method. |
 | `recover_task` | `(task_id, operation_ids=None)` | Safely reverses supported completed steps (`inverse_operation` or `undo_record`) when target fingerprints match, skipping manually edited regions to preserve user changes. |
+
+### LibreOffice feature details
+
+Calc supports comment listing and insertion; toggling Calc change recording is unsupported. Pivot fields must be distinct source headers, and the destination must be one cell. Impress slide IDs are 1-based positions and shape IDs are 0-based positions; re-list after structural edits. Fade entrance uses opacity animation; appear and fly-in use native Impress effects.
+
+`undo_last` returns `UNDO_UNAVAILABLE` after Calc comments, conditional formatting, pivots, or Impress effects because these operations do not yet have reliable recovery fingerprints. PNG audits report image variation and geometric intersections; they do not measure WCAG text contrast or detect clipped text.

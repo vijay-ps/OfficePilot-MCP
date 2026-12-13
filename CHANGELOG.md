@@ -1,5 +1,13 @@
 # Changelog
 
+## `0.3.0`
+
+- Added Calc cell comments, comparison/color-scale/data-bar conditional formatting, and native DataPilot pivots with sum, count, and average aggregation.
+- Added Impress transitions, entrance animations, and PNG visual audits with aspect-ratio-preserving rendering.
+- Reported unsupported safe undo for these new mutations and documented positional Impress identifiers.
+- Added Windows CI for Python 3.11, 3.12, and 3.13, plus regression tests.
+- Restricted source distributions to explicitly selected package files, unit tests, and public project metadata.
+
 ## `0.2.0`
 
 - **Headless Default (`open_document`) + Explicit Headed Option:** New and opened files default to background headless automation (`headed=false`) across all six applications while preserving `open_visible` (`headed=true`) and attachment to open desktop windows.
