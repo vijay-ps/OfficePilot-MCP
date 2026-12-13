@@ -1,5 +1,6 @@
 # Office Suite MCP
 
+[![PyPI](https://img.shields.io/pypi/v/office-suite-mcp)](https://pypi.org/project/office-suite-mcp/)
 [![Windows CI](https://github.com/vijay-ps/Office-Suite-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/vijay-ps/Office-Suite-MCP/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/vijay-ps/Office-Suite-MCP)](https://github.com/vijay-ps/Office-Suite-MCP/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
@@ -53,11 +54,13 @@ Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOf
 
 ## Quick Start
 
-### Option 1: Run zero-install with `uvx`
+### Option 1: Run zero-install from PyPI with `uvx`
 
 ```powershell
-uvx --from git+https://github.com/vijay-ps/Office-Suite-MCP office-mcp --help
+uvx office-suite-mcp --help
 ```
+
+*(Or install with `pip install office-suite-mcp`.)*
 
 ### Option 2: Clone and run locally with `uv`
 
@@ -79,7 +82,7 @@ uv run office-mcp --help
   "mcpServers": {
     "office_mcp": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/vijay-ps/Office-Suite-MCP", "office-mcp"],
+      "args": ["office-suite-mcp"],
       "disabled": false
     }
   }
@@ -110,7 +113,7 @@ Or using a local clone with explicit allowed folders:
   "mcpServers": {
     "office_mcp": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/vijay-ps/Office-Suite-MCP", "office-mcp"]
+      "args": ["office-suite-mcp"]
     }
   }
 }
@@ -119,13 +122,13 @@ Or using a local clone with explicit allowed folders:
 ### Claude Code
 
 ```powershell
-claude mcp add office_mcp -- uvx --from git+https://github.com/vijay-ps/Office-Suite-MCP office-mcp
+claude mcp add office_mcp -- uvx office-suite-mcp
 ```
 
 ### Cursor / Windsurf / VS Code / Codex CLI / Other `stdio` Clients
 Configure a standard `stdio` MCP server using:
 - **Command:** `uvx`
-- **Args:** `["--from", "git+https://github.com/vijay-ps/Office-Suite-MCP", "office-mcp"]`
+- **Args:** `["office-suite-mcp"]`
 
 *(Or set `command` to `<PATH_TO_REPO>\.venv\Scripts\python.exe` and `args` to `["-m", "office_mcp"]`.)*
 
@@ -140,7 +143,7 @@ Configure a standard `stdio` MCP server using:
 | [How it works](docs/ARCHITECTURE.md) | Architecture, COM STA & UNO isolation, security boundaries, layout |
 | [Errors and gotchas](docs/GOTCHAS.md) | All 17 `error.code` types and Office/LibreOffice behaviors worth knowing |
 | [Example prompts](examples/example_prompts.md) | Ready-to-run prompts across Word, Excel, PowerPoint, Writer, Calc, and Impress |
-| [Changelog](CHANGELOG.md) | Release notes for `0.2.0` and `0.1.0` |
+| [Changelog](CHANGELOG.md) | Release notes (`0.1.0` – `0.4.1`) |
 
 ---
 
