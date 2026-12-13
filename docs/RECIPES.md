@@ -1,6 +1,6 @@
 # Recipes
 
-Practical patterns for everyday automation with `office-mcp`.
+Practical patterns for everyday automation with **OfficePilot MCP** (`officepilot-mcp`).
 
 Back to the [main README](../README.md).
 
@@ -36,7 +36,7 @@ Instead of mutating right away on risky replacements, stage edits and bind them 
 
 ---
 
-## 3. Summarize >5,000-row sheets without flooding context
+## 3. Summarize >5,000-cell sheets without flooding context
 
 Direct `read_range` reads are bounded so a single spreadsheet never overwhelms the model context window. For large tables:
 
@@ -128,7 +128,7 @@ Transferring values from LibreOffice Calc -> Microsoft Word -> LibreOffice Impre
 
 ## 6. Inspect Protected View or blocking dialogs safely
 
-`office-mcp` never clicks security prompts or bypasses encryption:
+OfficePilot MCP never clicks security prompts or bypasses encryption:
 
 - When a downloaded workbook/document opens in **Protected View** (`protected_view: true`), read-only inspection (`inspect_target`, `read_range`, `list_slides`) still works safely, while write tools stop with `PROTECTED_VIEW` and suggest saving a clean local copy first via `save_as`.
 - When a modal dialog blocks a desktop Office app (`USER_ACTION_REQUIRED`), call `inspect_dialog(target_id)` to see the exact dialog title, prompt text, and button labels so you can tell the user how to dismiss it cleanly.

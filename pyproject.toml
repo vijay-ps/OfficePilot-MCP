@@ -1,7 +1,7 @@
 [project]
-name = "office-suite-mcp"
-version = "0.5.0"
-description = "Local Windows MCP server for Microsoft Office and LibreOffice documents (headless default or live visible)"
+name = "officepilot-mcp"
+version = "0.6.0"
+description = "OfficePilot MCP — local Windows MCP server for Microsoft Office and LibreOffice documents (headless default or live visible)"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -29,12 +29,12 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/vijay-ps/Office-Suite-MCP"
-Repository = "https://github.com/vijay-ps/Office-Suite-MCP"
-Issues = "https://github.com/vijay-ps/Office-Suite-MCP/issues"
+Homepage = "https://github.com/vijay-ps/OfficePilot-MCP"
+Repository = "https://github.com/vijay-ps/OfficePilot-MCP"
+Issues = "https://github.com/vijay-ps/OfficePilot-MCP/issues"
 
 [project.scripts]
-office-suite-mcp = "office_mcp.server:main"
+officepilot-mcp = "office_mcp.server:main"
 office-mcp = "office_mcp.server:main"
 
 [build-system]

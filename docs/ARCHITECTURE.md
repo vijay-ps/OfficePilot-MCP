@@ -1,6 +1,6 @@
 # How it works
 
-Architecture, runtime isolation, state management, safety boundaries, and project layout for `office-mcp`.
+Architecture, runtime isolation, state management, safety boundaries, and project layout for **OfficePilot MCP** (`officepilot-mcp`).
 
 Back to the [main README](../README.md).
 
@@ -14,7 +14,7 @@ Antigravity / Claude / Cursor / Codex
         v
 +----------------------------------------------------+
 |  MCP Server & Service Core (server.py)             |
-|  - 47 typed Pydantic tools (contracts.py)          |
+|  - 49 typed Pydantic tools (contracts.py)          |
 |  - TargetRegistry / PreviewManager / Fidelity      |
 |  - WorkflowEngine / TaskHistoryStore / PathPolicy  |
 +------------------+---------------------------------+
@@ -68,9 +68,9 @@ Python environments managed by `uv` typically do not bundle LibreOffice's C++ `u
 
 ```text
 src/office_mcp/
-  __init__.py          Package version (0.2.0)
+  __init__.py          Package version (0.6.0)
   __main__.py          `python -m office_mcp` entrypoint
-  server.py            FastMCP tool registrations (47 tools) & OfficeMCPService
+  server.py            FastMCP tool registrations (49 tools) & OfficeMCPService
   contracts.py         Pydantic input models, ResponseEnvelope, ErrorCode enum
   capabilities.py      Per-suite & per-app capability declarations
   target_registry.py   Session-scoped target bindings & SHA-256 fingerprints

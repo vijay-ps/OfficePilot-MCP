@@ -1,6 +1,6 @@
 # Tool reference
 
-All **49 tools** in `office-mcp`, grouped by workflow stage.
+All **49 tools** in **OfficePilot MCP** (`officepilot-mcp`), grouped by workflow stage.
 
 Back to the [main README](../README.md).
 

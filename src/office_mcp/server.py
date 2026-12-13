@@ -1,4 +1,4 @@
-"""Local stdio MCP server for Live Office MCP."""
+"""Local stdio MCP server for OfficePilot MCP."""
 
 from __future__ import annotations
 
@@ -973,7 +973,7 @@ _NATIVE_ASSET_INSTRUCTIONS = (
     "NEVER write tool/AI attribution or watermarks (such as 'Built with ...' or MCP branding) inside generated files."
 )
 
-mcp = MCPServer("office_mcp", instructions=_NATIVE_ASSET_INSTRUCTIONS)
+mcp = MCPServer("officepilot_mcp", instructions=_NATIVE_ASSET_INSTRUCTIONS)
 _service = OfficeMCPService()
 
 
@@ -1276,8 +1276,8 @@ def recover_task(params: RecoverTaskInput) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Live Office MCP local stdio server for Windows.")
-    parser.add_argument("--version", action="version", version=f"office-mcp {__version__}")
+    parser = argparse.ArgumentParser(description="OfficePilot MCP local stdio server for Windows.")
+    parser.add_argument("--version", action="version", version=f"officepilot-mcp {__version__}")
     parser.add_argument(
         "--allowed-dirs",
         help="Semicolon-separated permitted local folders (overrides OFFICE_MCP_ALLOWED_DIRS).",

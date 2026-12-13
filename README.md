@@ -1,22 +1,22 @@
-# Office Suite MCP
+# OfficePilot MCP
 
-[![PyPI](https://img.shields.io/pypi/v/office-suite-mcp)](https://pypi.org/project/office-suite-mcp/)
-[![Glama MCP Server](https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP/badges/score.svg)](https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP)
-[![Windows CI](https://github.com/vijay-ps/Office-Suite-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/vijay-ps/Office-Suite-MCP/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/vijay-ps/Office-Suite-MCP)](https://github.com/vijay-ps/Office-Suite-MCP/releases)
+[![PyPI](https://img.shields.io/pypi/v/officepilot-mcp)](https://pypi.org/project/officepilot-mcp/)
+[![Glama MCP Server](https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP/badges/score.svg)](https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP)
+[![Windows CI](https://github.com/vijay-ps/OfficePilot-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/vijay-ps/OfficePilot-MCP/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/vijay-ps/OfficePilot-MCP)](https://github.com/vijay-ps/OfficePilot-MCP/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Platform Windows](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#requirements)
 [![MCP Tools](https://img.shields.io/badge/MCP%20tools-49-6E56CF.svg)](docs/TOOLS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOffice** (**Writer**, **Calc**, **Impress**) locally on Windows over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/). Runs **headless in the background by default** to avoid window clutter, or attaches **visibly in place** to the documents you already have open side by side.
+**OfficePilot MCP** controls **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOffice** (**Writer**, **Calc**, **Impress**) locally on Windows over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/). Runs **headless in the background by default** to avoid window clutter, or attaches **visibly in place** to the documents you already have open side by side.
 
 ```text
 > Read the Q4 sales table from my open Calc sheet, update the summary in my open
 > Word report, add a chart to my Impress deck, and run a visual check before saving.
 ```
 
-![Office Suite MCP live PowerPoint presentation showcase](docs/assets/slide_showcase.png)
+![OfficePilot MCP live PowerPoint presentation showcase](docs/assets/slide_showcase.png)
 
 ---
 
@@ -29,7 +29,7 @@ Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOf
 | **Live visible window attach (`list_targets`, `open_visible`)** | Word, Excel, PowerPoint | Writer, Calc, Impress (`--accept` port `2002`) |
 | **Preview-before-apply (`prepare_changes` / `apply_changes`)** | Yes (fingerprint-guarded) | Yes (fingerprint-guarded) |
 | **Safe undo (`undo_last`)** | Word `UndoRecord`; Excel & PowerPoint snapshots | Writer, Calc, Impress (`XUndoManager` + guards) |
-| **>5,000-row spreadsheet summary (`summarize_range`)** | Excel (chunked) | Calc (chunked) |
+| **>5,000-cell spreadsheet summary (`summarize_range`)** | Excel (chunked) | Calc (chunked) |
 | **Comments & Track Changes (`manage_comments_and_changes`)** | Word & Excel comments; Word Track Changes | Writer comments & Record Changes; Calc cell comments |
 | **Conditional formatting & PivotTables** | Excel (`add_conditional_formatting`, `create_pivot_table`) | Calc (comparison rules, color scales, data bars, DataPilot pivots) |
 | **Slide transitions, animations & PNG visual audit** | PowerPoint (`set_slide_effects`, `audit_slide_visuals`) | Impress transitions, entrance animations, PNG audit, and native charts |
@@ -37,7 +37,7 @@ Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOf
 
 ---
 
-## Why Office Suite MCP
+## Why OfficePilot MCP
 
 - **Headless Default + Live Desktop Editing:** Opens new or existing documents silently in the background (`open_document`) without stealing focus, or switches to visible windows (`open_visible` / `headed=true`) and attaches directly to open desktop documents (`list_targets` / `attach_target`).
 - **Never Edits the Wrong Window:** Binds explicitly by process/window identity and region SHA-256 fingerprints—changing window focus or editing manually never gets overwritten (`TARGET_CHANGED`, `AMBIGUOUS_TARGET`).
@@ -60,18 +60,18 @@ Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOf
 ### Option 1: Run zero-install from PyPI with `uvx`
 
 ```powershell
-uvx office-suite-mcp --help
+uvx officepilot-mcp --help
 ```
 
-*(Or install with `pip install office-suite-mcp`.)*
+*(Or install with `pip install officepilot-mcp`.)*
 
 ### Option 2: Clone and run locally with `uv`
 
 ```powershell
-git clone https://github.com/vijay-ps/Office-Suite-MCP.git
-cd Office-Suite-MCP
+git clone https://github.com/vijay-ps/OfficePilot-MCP.git
+cd OfficePilot-MCP
 uv sync
-uv run office-mcp --help
+uv run officepilot-mcp --help
 ```
 
 ---
@@ -83,9 +83,9 @@ uv run office-mcp --help
 ```json
 {
   "mcpServers": {
-    "office_mcp": {
+    "officepilot": {
       "command": "uvx",
-      "args": ["office-suite-mcp"],
+      "args": ["officepilot-mcp"],
       "disabled": false
     }
   }
@@ -97,7 +97,7 @@ Or using a local clone with explicit allowed folders:
 ```json
 {
   "mcpServers": {
-    "office_mcp": {
+    "officepilot": {
       "command": "<PATH_TO_REPO>\\.venv\\Scripts\\python.exe",
       "args": ["-m", "office_mcp"],
       "disabled": false,
@@ -114,9 +114,9 @@ Or using a local clone with explicit allowed folders:
 ```json
 {
   "mcpServers": {
-    "office_mcp": {
+    "officepilot": {
       "command": "uvx",
-      "args": ["office-suite-mcp"]
+      "args": ["officepilot-mcp"]
     }
   }
 }
@@ -125,13 +125,13 @@ Or using a local clone with explicit allowed folders:
 ### Claude Code
 
 ```powershell
-claude mcp add office_mcp -- uvx office-suite-mcp
+claude mcp add officepilot -- uvx officepilot-mcp
 ```
 
 ### Cursor / Windsurf / VS Code / Codex CLI / Other `stdio` Clients
 Configure a standard `stdio` MCP server using:
 - **Command:** `uvx`
-- **Args:** `["office-suite-mcp"]`
+- **Args:** `["officepilot-mcp"]`
 
 *(Or set `command` to `<PATH_TO_REPO>\.venv\Scripts\python.exe` and `args` to `["-m", "office_mcp"]`.)*
 
@@ -146,7 +146,7 @@ Configure a standard `stdio` MCP server using:
 | [How it works](docs/ARCHITECTURE.md) | Architecture, COM STA & UNO isolation, security boundaries, layout |
 | [Errors and gotchas](docs/GOTCHAS.md) | All 17 `error.code` types and Office/LibreOffice behaviors worth knowing |
 | [Example prompts](examples/example_prompts.md) | Ready-to-run prompts across Word, Excel, PowerPoint, Writer, Calc, and Impress |
-| [Changelog](CHANGELOG.md) | Release notes (`0.1.0` – `0.5.0`) |
+| [Changelog](CHANGELOG.md) | Release notes (`0.1.0` – `0.6.0`) |
 
 ---
 
@@ -166,7 +166,7 @@ LibreOffice runs via a local loopback (`127.0.0.1`) UNO bridge (port `2003` with
 
 - **Allowed Folders:** File operations (`open_document`, `open_visible`, `save_as`, `export_pdf`, image insertion, visual audit exports) canonicalize paths, reject `..` traversal, UNC shares, alternate data streams, reserved Windows device names, and remote URLs, and default to `%USERPROFILE%\Documents` and `<cwd>\test_docs`. Override with:
   - Environment variable: `OFFICE_MCP_ALLOWED_DIRS="C:\Path\One;D:\Path\Two"`
-  - CLI flag: `office-mcp --allowed-dirs "C:\Path\One;D:\Path\Two"`
+  - CLI flag: `officepilot-mcp --allowed-dirs "C:\Path\One;D:\Path\Two"`
 - **No Dialog or Security Bypass:** Protected View documents stay read-only (`PROTECTED_VIEW` on writes) until saved as an editable copy via `save_as`; blocking modal dialogs are inspected read-only via `inspect_dialog` and never clicked automatically.
 - **Local Transport & Privacy:** Runs over local `stdio` only (no open remote ports). Any document content returned in tool responses is passed to your MCP host's configured AI model provider.
 
@@ -174,10 +174,10 @@ LibreOffice runs via a local loopback (`127.0.0.1`) UNO bridge (port `2003` with
 
 ## Glama MCP Listing
 
-Browse the indexed server card, inspect all 49 tools and quality score, or test tool schemas online via [MCP Inspector](https://glama.ai/mcp/inspector) on the [Office Suite MCP Glama listing](https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP):
+Browse the indexed server card, inspect all 49 tools and quality score, or test tool schemas online via [MCP Inspector](https://glama.ai/mcp/inspector) on the [OfficePilot MCP Glama listing](https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP):
 
-<a href="https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP">
-  <img width="380" height="200" src="https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP/badge" alt="Office Suite MCP server" />
+<a href="https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP/badge" alt="OfficePilot MCP server" />
 </a>
 
 ---
@@ -194,4 +194,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 [MIT](LICENSE)
 
-<!-- mcp-name: io.github.vijay-ps/office-suite-mcp -->
+<!-- mcp-name: io.github.vijay-ps/officepilot-mcp -->

@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.6.0`
+
+- **Rebranded to OfficePilot MCP:** Renamed the public distribution, CLI entrypoint, GitHub repository, Official MCP Registry server ID (`io.github.vijay-ps/officepilot-mcp`), and Glama listing to **OfficePilot MCP** (`officepilot-mcp` / `vijay-ps/OfficePilot-MCP`) to give the project a unique, easily searchable identity while keeping the `office-mcp` CLI alias and `office_mcp` Python module intact.
+
 ## `0.5.0`
 
 - **Official MCP Registry Support (`server.json`):** Added `server.json` (`io.github.vijay-ps/office-suite-mcp`), `.github/workflows/publish-mcp.yml`, and the PyPI ownership verification marker in `README.md`.

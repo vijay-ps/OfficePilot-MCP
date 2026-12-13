@@ -1,4 +1,4 @@
-"""Typed contracts, error codes, and Pydantic models for Live Office MCP."""
+"""Typed contracts, error codes, and Pydantic models for OfficePilot MCP."""
 
 from __future__ import annotations
 

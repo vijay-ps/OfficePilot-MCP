@@ -40,22 +40,22 @@ All failures return `{"ok": false, "error": {"code": "...", "message": "..."}}` 
 
 ### 2. Leading `=`, `@`, `+`, `-` in literal cell writes
 - By default (`value_mode="literal"`), `write_range` applies `'@'` Text formatting before writing strings starting with `=`, `@`, `+`, or `-`.
-- In LibreOffice Calc, UNO `getFormulaArray()` still echoes the raw string `"=1+1"` even on Text cells, so `office-mcp` explicitly verifies `CellContentType.FORMULA` to keep `has_formula` `False` for literal strings. Always pass `value_mode="formula"` when you intend actual formula evaluation.
+- In LibreOffice Calc, UNO `getFormulaArray()` still echoes the raw string `"=1+1"` even on Text cells, so OfficePilot MCP explicitly verifies `CellContentType.FORMULA` to keep `has_formula` `False` for literal strings. Always pass `value_mode="formula"` when you intend actual formula evaluation.
 
 ### 3. PowerPoint `SlideID` vs. `SlideIndex`
-- PowerPoint renumbers `SlideIndex` whenever slides are added before, deleted, or dragged. `office-mcp` always identifies slides by immutable **`slide_id`** (`SlideID`)—never assume position equals `slide_id`.
+- PowerPoint renumbers `SlideIndex` whenever slides are added before, deleted, or dragged. OfficePilot MCP always identifies slides by immutable **`slide_id`** (`SlideID`)—never assume position equals `slide_id`.
 
 ### 4. Snapshot undo rules (Excel & PowerPoint vs. Word/LibreOffice)
 - Word exposes `UndoRecord`; LibreOffice exposes `XUndoManager`.
-- Excel and PowerPoint COM do not provide a reliable scriptable single-step undo API for arbitrary COM edits, so `office-mcp` records pre-mutation snapshots for `write_range` and `edit_slide_text`.
+- Excel and PowerPoint COM do not provide a reliable scriptable single-step undo API for arbitrary COM edits, so OfficePilot MCP records pre-mutation snapshots for `write_range` and `edit_slide_text`.
 - Across **all six apps**, if you type manually into the mutated region after a server edit, `undo_last` refuses with `UNDO_UNAVAILABLE` rather than destroying your manual edit.
 
 ### 5. Protected View & blocking dialogs
 - Downloaded `.docx` / `.xlsx` / `.pptx` files often open inside Word/Excel/PowerPoint **Protected View** (`protected_view: true`). You can inspect their content, read ranges, or list slides cleanly, but mutations are blocked (`PROTECTED_VIEW`) until you use `save_as` to save an editable local copy in a permitted folder (or explicitly dismiss Protected View in the desktop UI).
-- If an external prompt (license dialog, save prompt, password prompt) blocks Office, call `inspect_dialog(target_id)` to view the prompt and ask the user how to proceed; `office-mcp` intentionally never auto-clicks dialogs.
+- If an external prompt (license dialog, save prompt, password prompt) blocks Office, call `inspect_dialog(target_id)` to view the prompt and ask the user how to proceed; OfficePilot MCP intentionally never auto-clicks dialogs.
 
 ### 6. LibreOffice already open in GUI without UNO listener
-- Launching `soffice.exe` normally from the Start Menu does not open a UNO automation socket. If you want `office-mcp` to attach to windows you opened yourself, start LibreOffice with:
+- Launching `soffice.exe` normally from the Start Menu does not open a UNO automation socket. If you want OfficePilot MCP to attach to windows you opened yourself, start LibreOffice with:
   ```powershell
   & "C:\Program Files\LibreOffice\program\soffice.exe" --accept="socket,host=127.0.0.1,port=2002;urp;"
   ```

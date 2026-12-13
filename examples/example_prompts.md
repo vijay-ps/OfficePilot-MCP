@@ -1,6 +1,6 @@
 # Example prompts
 
-End-to-end prompts you can paste directly into Antigravity, Claude, Cursor, or Codex once `office-mcp` is connected.
+End-to-end prompts you can paste directly into Antigravity, Claude, Cursor, or Codex once **OfficePilot MCP** (`officepilot-mcp`) is connected.
 
 Back to the [main README](../README.md).
 

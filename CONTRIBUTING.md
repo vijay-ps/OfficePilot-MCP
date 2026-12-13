@@ -5,8 +5,8 @@ Contributions are welcome.
 ## Local setup
 
 ```powershell
-git clone https://github.com/vijay-ps/Office-Suite-MCP.git
-cd Office-Suite-MCP
+git clone https://github.com/vijay-ps/OfficePilot-MCP.git
+cd OfficePilot-MCP
 uv sync
 uv run pytest -v
 ```
