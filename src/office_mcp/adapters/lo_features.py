@@ -3,6 +3,11 @@
 from pathlib import Path
 from uuid import uuid4
 
+if __package__:
+    from .lo_identity import slide_id as get_slide_id, shape_id as get_shape_id, find_slide, find_shape
+else:
+    from lo_identity import slide_id as get_slide_id, shape_id as get_shape_id, find_slide, find_shape
+
 
 def _invalid(message):
     return {"ok": False, "error_code": "INVALID_RANGE", "message": message}
@@ -28,8 +33,16 @@ def calc_comments(doc, req):
     sheet = sheets.getByName(req["sheet"]) if req.get("sheet") else sheets.getByIndex(0)
     operation = req["operation"]
     if operation == "toggle_track_changes":
-        return {"ok": False, "error_code": "UNSUPPORTED_CAPABILITY",
-                "message": "Calc supports comments; toggling change recording is not supported."}
+        enabled = req.get("track_changes_enabled")
+        if enabled is None:
+            return _invalid("track_changes_enabled is required.")
+        if doc.IsRecordChangesProtected:
+            return {"ok": False, "error_code": "USER_ACTION_REQUIRED",
+                    "message": "Calc change recording is protected; remove protection manually before changing it."}
+        doc.RecordChanges = bool(enabled)
+        if bool(doc.RecordChanges) != bool(enabled):
+            return {"ok": False, "error_code": "USER_ACTION_REQUIRED", "message": "Calc did not change recording state."}
+        return {"ok": True, "track_changes_enabled": bool(doc.RecordChanges), "verified": True}
     annotations = sheet.getAnnotations()
     if operation == "list":
         comments = []
@@ -149,16 +162,20 @@ def impress_effects(doc, req):
 
     pages = doc.getDrawPages()
     sid = req["slide_id"]
-    if not 1 <= sid <= pages.getCount():
-        return _invalid("slide_id is out of range.")
-    page = pages.getByIndex(sid - 1)
+    try:
+        page = find_slide(doc, sid)
+    except ValueError as exc:
+        return _invalid(str(exc))
     animation = req.get("entrance_animation")
     shape = None
     if animation is not None:
         shape_id = req.get("shape_id")
-        if shape_id is None or not 0 <= shape_id < page.getCount():
+        if shape_id is None:
             return _invalid("A valid shape_id is required for entrance_animation.")
-        shape = page.getByIndex(shape_id)
+        try:
+            shape = find_shape(doc, page, shape_id)
+        except ValueError as exc:
+            return _invalid(str(exc))
     transition = req.get("transition")
     if transition is not None:
         transitions = {"none": (0, 0), "fade": (37, 100), "push": (35, 97), "wipe": (1, 1)}
@@ -187,14 +204,16 @@ def impress_render(doc, req):
 
     pages = doc.getDrawPages()
     sid = req.get("slide_id")
-    if sid is not None and not 1 <= sid <= pages.getCount():
-        return _invalid("slide_id is out of range.")
+    selected = find_slide(doc, sid) if sid is not None else None
     output = Path(req["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
     findings = []
-    for index in ([sid - 1] if sid is not None else range(pages.getCount())):
+    for index in range(pages.getCount()):
         page = pages.getByIndex(index)
-        path = output / f"slide_{index + 1}.png"
+        if selected is not None and page != selected:
+            continue
+        page_id = get_slide_id(doc, page)
+        path = output / f"slide_{page_id}.png"
         exporter = _service(req, "com.sun.star.drawing.GraphicExportFilter")
         exporter.setSourceDocument(page)
         width, height = 960, max(1, round(960 * page.Height / page.Width))
@@ -205,15 +224,16 @@ def impress_render(doc, req):
         boxes, outside, overlaps = [], [], []
         for j in range(page.getCount()):
             shape = page.getByIndex(j)
+            identifier = get_shape_id(doc, shape)
             pos, size = shape.getPosition(), shape.getSize()
             left, top, right, bottom = pos.X, pos.Y, pos.X + size.Width, pos.Y + size.Height
             if left < 0 or top < 0 or right > page.Width + 35.28 or bottom > page.Height + 35.28:
-                outside.append(j)
+                outside.append(identifier)
             for prev, pl, pt, pr, pb in boxes:
                 if left < pr and right > pl and top < pb and bottom > pt:
-                    overlaps.append((prev, j))
-            boxes.append((j, left, top, right, bottom))
-        findings.append({"slide_id": index + 1, "position": index + 1, "rendered_png": str(path),
+                    overlaps.append((prev, identifier))
+            boxes.append((identifier, left, top, right, bottom))
+        findings.append({"slide_id": page_id, "position": index + 1, "rendered_png": str(path),
                          "out_of_bounds_shapes": outside, "overlapping_shapes": overlaps})
     return {"ok": True, "audited_count": len(findings), "slides": findings}
 

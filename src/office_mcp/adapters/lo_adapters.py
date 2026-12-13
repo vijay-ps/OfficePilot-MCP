@@ -123,9 +123,16 @@ class _LibreOfficeBaseAdapter:
         guard = self._last_undo_region.get(target.target_id)
         if guard is not None:
             rk, expected_fp = guard
-            if rk == "unsupported_operation":
-                raise OfficeOperationError(ErrorCode.UNDO_UNAVAILABLE,
-                                           "The latest operation has no reliable undo fingerprint.", target=target)
+            if rk == "unsafe_no_fingerprint":
+                raise OfficeOperationError(
+                    ErrorCode.UNDO_UNAVAILABLE,
+                    "Last server operation lacks a reliable undo fingerprint; refusing to undo.",
+                    target=target,
+                )
+            if rk == "feature_operation":
+                result = self.bridge.call("undo_feature", port=self._port_for(target, doc_key), doc_key=doc_key)
+                self._last_undo_region.pop(target.target_id, None)
+                return result
             try:
                 cur_fp = self.get_region_fingerprint(target, doc_key, rk)
             except Exception:
@@ -223,17 +230,17 @@ class CalcAdapter(_LibreOfficeBaseAdapter):
     def manage_comments_and_changes(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
         result = self.bridge.call("calc_comments", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
         if kwargs.get("operation") != "list":
-            self._last_undo_region[target.target_id] = ("unsupported_operation", "")
+            self._last_undo_region[target.target_id] = ("feature_operation", "")
         return result
 
     def add_conditional_formatting(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
         result = self.bridge.call("calc_conditional_format", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
-        self._last_undo_region[target.target_id] = ("unsupported_operation", "")
+        self._last_undo_region[target.target_id] = ("feature_operation" if result.get("undo_available") else "unsafe_no_fingerprint", "")
         return result
 
     def create_pivot_table(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
         result = self.bridge.call("calc_pivot", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
-        self._last_undo_region[target.target_id] = ("unsupported_operation", "")
+        self._last_undo_region[target.target_id] = ("feature_operation" if result.get("undo_available") else "unsafe_no_fingerprint", "")
         return result
 
     def inspect_target(self, target: TargetInfo, doc_key: str, scope: str, limit: int, offset: int) -> dict[str, Any]:
@@ -322,7 +329,7 @@ class ImpressAdapter(_LibreOfficeBaseAdapter):
 
     def set_slide_effects(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
         result = self.bridge.call("impress_effects", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
-        self._last_undo_region[target.target_id] = ("unsupported_operation", "")
+        self._last_undo_region[target.target_id] = ("feature_operation" if result.get("undo_available") else "unsafe_no_fingerprint", "")
         return result
 
     def audit_slide_visuals(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:

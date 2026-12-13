@@ -12,6 +12,13 @@ import traceback
 from datetime import datetime
 from typing import Any
 
+if __package__:
+    from .lo_identity import slide_id, shape_id, find_slide, find_shape, forget_document
+    from .lo_recovery import mutate, undo as undo_feature, forget_document as forget_recovery
+else:
+    from lo_identity import slide_id, shape_id, find_slide, find_shape, forget_document
+    from lo_recovery import mutate, undo as undo_feature, forget_document as forget_recovery
+
 PT_TO_HMM = 35.2777778  # 1 point = 35.2778 1/100 mm
 
 
@@ -198,8 +205,12 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         from .lo_features import OPERATIONS
     else:
         from lo_features import OPERATIONS
+    if action == "undo_feature":
+        return undo_feature(doc, req)
     if action in OPERATIONS:
-        return OPERATIONS[action](doc, req)
+        if action == "impress_render" or (action == "calc_comments" and req.get("operation") == "list"):
+            return OPERATIONS[action](doc, req)
+        return mutate(doc, req, OPERATIONS[action])
 
     # --- Lifecycle ---
     if action == "save":
@@ -235,6 +246,8 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True}
 
     if action == "close":
+        forget_recovery(doc)
+        forget_document(doc)
         doc.close(True)
         # Count remaining open components
         rem = 0
@@ -719,7 +732,7 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
                 hp = round(float(sz.Height) / PT_TO_HMM, 1)
                 shapes.append(
                     {
-                        "shape_id": j,
+                        "shape_id": shape_id(doc, shp),
                         "name": getattr(shp, "Name", ""),
                         "text": txt[:200],
                         "left_pt": lp,
@@ -729,7 +742,7 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
                         "out_of_bounds": lp < 0 or tp < 0 or (lp + wp) > sw_pt + 1 or (tp + hp) > sh_pt + 1,
                     }
                 )
-            slides.append({"slide_id": i + 1, "position": i + 1, "title": title_txt or getattr(page, "Name", ""), "shapes": shapes})
+            slides.append({"slide_id": slide_id(doc, page), "position": i + 1, "title": title_txt or getattr(page, "Name", ""), "shapes": shapes})
         return {"ok": True, "total_slides": len(slides), "slides": slides}
 
     if action == "impress_manage_slide":
@@ -740,19 +753,18 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
             page = pages.insertNewByIndex(pos)
             if req.get("title") and page.getCount() > 0 and hasattr(page.getByIndex(0), "setString"):
                 page.getByIndex(0).setString(req["title"])
-            return {"ok": True, "slide_id": pos + 1, "position": pos + 1}
-        sid = int(req["slide_id"]) - 1
-        page = pages.getByIndex(sid)
+            return {"ok": True, "slide_id": slide_id(doc, page), "position": pos + 1}
+        page = find_slide(doc, int(req["slide_id"]))
         if op == "duplicate":
             dup = doc.duplicate(page)
-            return {"ok": True, "slide_id": pages.getCount(), "position": pages.getCount()}
+            return {"ok": True, "slide_id": slide_id(doc, dup), "position": next(i + 1 for i in range(pages.getCount()) if pages.getByIndex(i) == dup)}
         if op == "delete":
             pages.remove(page)
             return {"ok": True, "deleted_slide_id": req["slide_id"]}
         return {"ok": False, "error_code": "UNSUPPORTED_CAPABILITY", "message": f"Impress slide operation '{op}' requires manual reorder."}
 
     if action == "impress_edit_text":
-        page = doc.getDrawPages().getByIndex(int(req["slide_id"]) - 1)
+        page = find_slide(doc, int(req["slide_id"]))
         if req.get("mode") == "speaker_notes":
             notes_pg = page.getNotesPage()
             if notes_pg.getCount() >= 2:
@@ -760,11 +772,11 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
             return {"ok": True}
         sh_id = req.get("shape_id")
         if sh_id is None:
-            text_shps = [j for j in range(page.getCount()) if hasattr(page.getByIndex(j), "setString")]
+            text_shps = [shape_id(doc, page.getByIndex(j)) for j in range(page.getCount()) if hasattr(page.getByIndex(j), "setString")]
             if len(text_shps) != 1:
                 return {"ok": False, "error_code": "AMBIGUOUS_TARGET", "message": "Specify shape_id for Impress slide text."}
             sh_id = text_shps[0]
-        shp = page.getByIndex(int(sh_id))
+        shp = find_shape(doc, page, int(sh_id))
         if req.get("mode") == "append":
             shp.setString((shp.getString() or "") + req["text"])
         else:
@@ -774,8 +786,8 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
     if action == "impress_format_shape":
         from com.sun.star.drawing.FillStyle import SOLID  # type: ignore
 
-        page = doc.getDrawPages().getByIndex(int(req["slide_id"]) - 1)
-        shp = page.getByIndex(int(req["shape_id"]))
+        page = find_slide(doc, int(req["slide_id"]))
+        shp = find_shape(doc, page, int(req["shape_id"]))
         if req.get("fill_hex") is not None:
             shp.FillStyle = SOLID
             shp.FillColor = _rgb_hex_to_int(req["fill_hex"])
@@ -790,7 +802,7 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
     if action == "impress_insert_shape":
         from com.sun.star.awt import Point, Size  # type: ignore
 
-        page = doc.getDrawPages().getByIndex(int(req["slide_id"]) - 1)
+        page = find_slide(doc, int(req["slide_id"]))
         service_map = {
             "textbox": "com.sun.star.drawing.TextShape",
             "rectangle": "com.sun.star.drawing.RectangleShape",
@@ -803,24 +815,24 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         page.add(shp)
         if req.get("text"):
             shp.setString(req["text"])
-        return {"ok": True, "shape_id": page.getCount() - 1}
+        return {"ok": True, "shape_id": shape_id(doc, shp)}
 
     if action == "impress_insert_image":
         import uno  # type: ignore
         from com.sun.star.awt import Point, Size  # type: ignore
 
-        page = doc.getDrawPages().getByIndex(int(req["slide_id"]) - 1)
+        page = find_slide(doc, int(req["slide_id"]))
         shp = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
         shp.GraphicURL = uno.systemPathToFileUrl(req["local_path"])
         shp.setPosition(Point(int(float(req["left_pt"]) * PT_TO_HMM), int(float(req["top_pt"]) * PT_TO_HMM)))
         shp.setSize(Size(int(float(req["width_pt"]) * PT_TO_HMM), int(float(req["height_pt"]) * PT_TO_HMM)))
         page.add(shp)
-        return {"ok": True, "shape_id": page.getCount() - 1}
+        return {"ok": True, "shape_id": shape_id(doc, shp)}
 
     if action == "impress_insert_chart":
         from com.sun.star.awt import Point, Size  # type: ignore
 
-        page = doc.getDrawPages().getByIndex(int(req["slide_id"]) - 1)
+        page = find_slide(doc, int(req["slide_id"]))
         shp = doc.createInstance("com.sun.star.drawing.OLE2Shape")
         shp.CLSID = "12dcae26-281f-416f-a234-c3086127382e"
         shp.setPosition(Point(int(float(req["left_pt"]) * PT_TO_HMM), int(float(req["top_pt"]) * PT_TO_HMM)))
@@ -845,7 +857,7 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
             if req.get("title"):
                 chart_doc.HasMainTitle = True
                 chart_doc.getTitle().String = str(req["title"])
-        return {"ok": True, "shape_id": page.getCount() - 1, "chart_type": req.get("chart_type", "column"), "verified": True}
+        return {"ok": True, "shape_id": shape_id(doc, shp), "chart_type": req.get("chart_type", "column"), "verified": True}
 
     return {"ok": False, "error_code": "UNSUPPORTED_CAPABILITY", "message": f"Action '{action}' is not implemented in UNO worker."}
 
@@ -858,6 +870,8 @@ def main() -> None:
         try:
             req = json.loads(line)
             resp = handle_request(req)
+        except ValueError as exc:
+            resp = {"ok": False, "error_code": "INVALID_RANGE", "message": str(exc)}
         except Exception as exc:
             resp = {"ok": False, "error_code": "INTEGRATION_NOT_READY", "message": f"{exc}", "trace": traceback.format_exc()}
         sys.stdout.write(json.dumps(resp) + "\n")
