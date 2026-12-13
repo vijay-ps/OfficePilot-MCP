@@ -6,15 +6,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import pywintypes
-import win32com.client
-import win32process
-
 from office_mcp.adapters.mso_common import (
     STACOMExecutor,
     call_with_busy_retry,
+    dispatch_com_app,
     ensure_window_ready_for_mutation,
     get_app_instances_from_windows,
+    get_window_pid,
     hex_to_bgr_int,
     is_mso_app_installed,
 )
@@ -154,7 +152,7 @@ class ExcelAdapter:
                 hid = -1
                 app_obj = self._headless_apps.get(hid)
                 if app_obj is None:
-                    app_obj = win32com.client.DispatchEx("Excel.Application")
+                    app_obj = dispatch_com_app("Excel.Application")
                     app_obj.Visible = False
                     app_obj.DisplayAlerts = False
                     self._headless_apps[hid] = app_obj
@@ -175,10 +173,10 @@ class ExcelAdapter:
             if visible_instances:
                 hwnd, pid, _fg, app_obj = visible_instances[0]
             else:
-                app_obj = win32com.client.DispatchEx("Excel.Application")
+                app_obj = dispatch_com_app("Excel.Application")
                 app_obj.Visible = True
                 hwnd = int(app_obj.Hwnd)
-                pid = win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else 0
+                pid = get_window_pid(hwnd)
 
             if path:
                 resolved = str(Path(path).resolve())
@@ -195,7 +193,7 @@ class ExcelAdapter:
             app_obj.Visible = True
             wb_hwnd = int(app_obj.Hwnd)
             if not pid and wb_hwnd:
-                pid = win32process.GetWindowThreadProcessId(wb_hwnd)[1]
+                pid = get_window_pid(wb_hwnd)
             return self._build_info(wb_hwnd, pid, True, app_obj, wb, headed=True), self._doc_key(pid, wb)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -207,7 +205,7 @@ class ExcelAdapter:
             app_obj, wb = self._resolve_wb(target, doc_key)
             headed = target.headed and (target.process_id is None or target.process_id > 0)
             hwnd = (int(app_obj.Hwnd) if hasattr(app_obj, "Hwnd") else (target.hwnd or 0)) if headed else None
-            pid = target.process_id if target.process_id is not None else (win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else 0)
+            pid = target.process_id if target.process_id is not None else get_window_pid(hwnd)
             return TargetInfo(target_id=target.target_id, **self._build_info(hwnd, pid, target.active, app_obj, wb, headed=headed))
 
         return self._exec.run(lambda: call_with_busy_retry(_run))

@@ -181,3 +181,39 @@ def test_builtin_templates_discovery_and_resolution(monkeypatch: pytest.MonkeyPa
     with pytest.raises(OfficeOperationError) as exc:
         builtin_assets.resolve_builtin_template("nonexistent_ai_theme")
     assert exc.value.code == ErrorCode.INVALID_RANGE
+
+
+def test_server_imports_and_introspects_without_win32() -> None:
+    import json
+    import subprocess
+    import sys
+
+    probe = (
+        "import json, sys; "
+        "import mcp.server.mcpserver; "
+        "sys.platform = 'linux'; "
+        "sys.modules.update({m: None for m in ("
+        "    'winreg', 'pythoncom', 'pywintypes', 'win32com', 'win32com.client', "
+        "    'win32gui', 'win32process', 'win32api', 'pywinauto'"
+        ")}); "
+        "from office_mcp.contracts import ListBuiltinTemplatesInput, ListTargetsInput, OpenDocumentInput, AppName, Suite; "
+        "from office_mcp.server import OfficeMCPService, mcp; "
+        "svc = OfficeMCPService(); "
+        "targets = svc.list_targets(ListTargetsInput()); "
+        "templates = svc.list_builtin_templates(ListBuiltinTemplatesInput()); "
+        "open_err = svc.open_document(OpenDocumentInput(suite=Suite.MICROSOFT, app=AppName.WORD)); "
+        "print(json.dumps({"
+        "    'tools': len(mcp._tool_manager.list_tools()), "
+        "    'targets_ok': targets['ok'], "
+        "    'templates_ok': templates['ok'], "
+        "    'open_err': open_err['error']['code'], "
+        "}))"
+    )
+    res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    payload = json.loads(res.stdout.strip())
+    assert payload == {
+        "tools": 49,
+        "targets_ok": True,
+        "templates_ok": True,
+        "open_err": "APP_NOT_INSTALLED",
+    }

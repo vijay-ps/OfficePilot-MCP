@@ -6,10 +6,10 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-import winreg
 from pathlib import Path
 from typing import Any
 
@@ -18,18 +18,26 @@ from office_mcp.contracts import ErrorCode, OfficeOperationError
 
 def find_libreoffice_install() -> tuple[Path, Path] | None:
     """Return (soffice_exe, lo_python_exe) if LibreOffice is installed on Windows."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        winreg = None  # type: ignore[assignment]
+
     candidates: list[Path] = []
-    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        for subkey in (
-            r"SOFTWARE\LibreOffice\UNO\InstallPath",
-            r"SOFTWARE\WOW6432Node\LibreOffice\UNO\InstallPath",
-        ):
-            try:
-                with winreg.OpenKey(root, subkey) as key:
-                    val, _ = winreg.QueryValueEx(key, "")
-                    candidates.append(Path(val))
-            except OSError:
-                continue
+    if winreg is not None:
+        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for subkey in (
+                r"SOFTWARE\LibreOffice\UNO\InstallPath",
+                r"SOFTWARE\WOW6432Node\LibreOffice\UNO\InstallPath",
+            ):
+                try:
+                    with winreg.OpenKey(root, subkey) as key:
+                        val, _ = winreg.QueryValueEx(key, "")
+                        candidates.append(Path(val))
+                except OSError:
+                    continue
 
     for base in (
         Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LibreOffice" / "program",

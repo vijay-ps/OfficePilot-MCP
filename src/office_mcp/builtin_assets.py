@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-import winreg
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,8 @@ from office_mcp.contracts import AppName, ErrorCode, OfficeOperationError, Suite
 
 
 def _mso_theme_roots() -> list[Path]:
+    if sys.platform != "win32":
+        return []
     roots: list[Path] = []
     pf = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
     pf86 = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
@@ -155,6 +157,12 @@ def resolve_builtin_template(
 
 def discover_installed_fonts(limit: int = 80) -> list[str]:
     """Return installed Windows font family names from the system font registry."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
     fonts: set[str] = set()
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:

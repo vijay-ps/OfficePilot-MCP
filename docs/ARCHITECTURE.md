@@ -68,7 +68,7 @@ Python environments managed by `uv` typically do not bundle LibreOffice's C++ `u
 
 ```text
 src/office_mcp/
-  __init__.py          Package version (0.6.0)
+  __init__.py          Package version (0.6.1)
   __main__.py          `python -m office_mcp` entrypoint
   server.py            FastMCP tool registrations (49 tools) & OfficeMCPService
   contracts.py         Pydantic input models, ResponseEnvelope, ErrorCode enum

@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import warnings
 from dataclasses import dataclass
 from typing import Any
 
-import win32gui
-import win32process
+try:
+    import win32gui
+    import win32process
+
+    _HAS_WIN32_UI = True
+except ImportError:
+    win32gui = None  # type: ignore[assignment]
+    win32process = None  # type: ignore[assignment]
+    _HAS_WIN32_UI = False
+
+
+def _win32_ui_available() -> bool:
+    return sys.platform == "win32" and _HAS_WIN32_UI and win32gui is not None and win32process is not None
 
 warnings.filterwarnings("ignore", category=SyntaxWarning, module="pywinauto")
 
@@ -34,6 +46,8 @@ class WindowInfo:
 
 def enumerate_office_windows() -> list[WindowInfo]:
     """Enumerate visible top-level Office and LibreOffice windows."""
+    if not _win32_ui_available():
+        return []
     fg_hwnd = win32gui.GetForegroundWindow()
     results: list[WindowInfo] = []
 
@@ -65,6 +79,8 @@ def enumerate_office_windows() -> list[WindowInfo]:
 
 def find_blocking_dialog_for_pid(pid: int) -> str | None:
     """Detect visible modal dialog (#32770 or Office dialog class) for a process."""
+    if not _win32_ui_available():
+        return None
     found: list[str] = []
 
     def _cb(hwnd: int, _extra: object) -> bool:
@@ -86,6 +102,8 @@ def find_blocking_dialog_for_pid(pid: int) -> str | None:
 
 def inspect_blocking_dialog_details(pid: int) -> dict[str, Any] | None:
     """Read modal dialog title, prompt text, and button labels via UIA without clicking anything."""
+    if not _win32_ui_available():
+        return None
     dialog_hwnds: list[int] = []
 
     def _cb(hwnd: int, _extra: object) -> bool:
@@ -136,7 +154,7 @@ def inspect_blocking_dialog_details(pid: int) -> dict[str, Any] | None:
 
 
 def is_window_valid(hwnd: int | None) -> bool:
-    if not hwnd:
+    if not hwnd or not _win32_ui_available():
         return False
     return bool(win32gui.IsWindow(hwnd))
 
@@ -148,6 +166,8 @@ def is_window_enabled(hwnd: int | None) -> bool:
 
 
 def find_child_windows(parent_hwnd: int, target_classes: tuple[str, ...]) -> list[int]:
+    if not _win32_ui_available():
+        return []
     matches: list[int] = []
 
     def _cb(hwnd: int, _extra: object) -> bool:

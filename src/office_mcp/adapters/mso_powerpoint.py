@@ -5,12 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import win32com.client
-import win32process
-
 from office_mcp.adapters.mso_common import (
     STACOMExecutor,
     call_with_busy_retry,
+    dispatch_com_app,
     ensure_window_ready_for_mutation,
     get_app_instances_from_windows,
     hex_to_bgr_int,
@@ -129,7 +127,7 @@ class PowerPointAdapter:
                 hid = -1
                 app_obj = self._headless_apps.get(hid)
                 if app_obj is None:
-                    app_obj = win32com.client.DispatchEx("PowerPoint.Application")
+                    app_obj = dispatch_com_app("PowerPoint.Application")
                     self._headless_apps[hid] = app_obj
                 if path:
                     resolved = str(Path(path).resolve())
@@ -148,7 +146,7 @@ class PowerPointAdapter:
             if visible_instances:
                 hwnd, pid, _fg, app_obj = visible_instances[0]
             else:
-                app_obj = win32com.client.DispatchEx("PowerPoint.Application")
+                app_obj = dispatch_com_app("PowerPoint.Application")
                 app_obj.Visible = -1
                 hwnd = 0
                 pid = 0

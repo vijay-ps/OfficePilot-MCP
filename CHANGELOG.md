@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.6.1`
+
+- **Cross-Platform Introspection Safety:** Guarded Windows-only imports (`winreg`, `pywin32`, `pythoncom`, `pywintypes`, `win32gui`) and made `STACOMExecutor` thread startup lazy so `officepilot-mcp` / `office-mcp` starts cleanly over `stdio` for tool-schema introspection in Linux containers (including Glama Dockerfile builds) while returning `APP_NOT_INSTALLED` if Windows desktop automation is invoked outside Windows.
+
 ## `0.6.0`
 
 - **Rebranded to OfficePilot MCP:** Renamed the public distribution, CLI entrypoint, GitHub repository, Official MCP Registry server ID (`io.github.vijay-ps/officepilot-mcp`), and Glama listing to **OfficePilot MCP** (`officepilot-mcp` / `vijay-ps/OfficePilot-MCP`) to give the project a unique, easily searchable identity while keeping the `office-mcp` CLI alias and `office_mcp` Python module intact.

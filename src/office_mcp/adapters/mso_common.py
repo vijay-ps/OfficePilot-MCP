@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import ctypes
 import queue
+import sys
 import threading
 import time
-import winreg
 from concurrent.futures import Future
 from typing import Any, Callable, TypeVar
 
-import pythoncom
-import pywintypes
-import win32com.client
-import win32process
+try:
+    import pythoncom
+    import pywintypes
+    import win32com.client
+    import win32process
+    import winreg
+
+    HAS_WIN32_COM = True
+except ImportError:
+    pythoncom = None  # type: ignore[assignment]
+    pywintypes = None  # type: ignore[assignment]
+    win32com = None  # type: ignore[assignment]
+    win32process = None  # type: ignore[assignment]
+    winreg = None  # type: ignore[assignment]
+    HAS_WIN32_COM = False
 
 from office_mcp.contracts import ErrorCode, OfficeOperationError, TargetInfo
 from office_mcp.ui import (
@@ -32,7 +43,31 @@ RPC_E_CALL_REJECTED = -2147418111
 RPC_E_SERVERCALL_RETRYLATER = -2147417846
 
 
+def require_win32_com(app_name: str = "Microsoft Office") -> None:
+    """Raise APP_NOT_INSTALLED when running without Windows COM support."""
+    if sys.platform != "win32" or not HAS_WIN32_COM or pythoncom is None or win32com is None:
+        raise OfficeOperationError(
+            ErrorCode.APP_NOT_INSTALLED,
+            f"{app_name} COM automation requires Windows with Microsoft Office and pywin32 installed.",
+        )
+
+
+def dispatch_com_app(prog_id: str) -> Any:
+    """Create a fresh out-of-process COM application instance."""
+    require_win32_com(prog_id.split(".")[0])
+    return win32com.client.DispatchEx(prog_id)
+
+
+def get_window_pid(hwnd: int | None) -> int:
+    """Resolve the owning process ID for a Windows HWND, or 0 when unavailable."""
+    if not hwnd or sys.platform != "win32" or win32process is None:
+        return 0
+    return int(win32process.GetWindowThreadProcessId(hwnd)[1])
+
+
 def is_mso_app_installed(exe_name: str) -> bool:
+    if sys.platform != "win32" or winreg is None:
+        return False
     subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
     for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
         try:
@@ -58,10 +93,19 @@ class STACOMExecutor:
     def __init__(self, app_name: str) -> None:
         self.app_name = app_name
         self._queue: queue.Queue[tuple[Callable[[], Any], Future[Any]]] = queue.Queue()
-        self._thread = threading.Thread(target=self._worker, name=f"com-sta-{app_name}", daemon=True)
-        self._thread.start()
+        self._start_lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def _ensure_started(self) -> threading.Thread:
+        require_win32_com(self.app_name)
+        with self._start_lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._worker, name=f"com-sta-{self.app_name}", daemon=True)
+                self._thread.start()
+            return self._thread
 
     def _worker(self) -> None:
+        assert pythoncom is not None
         pythoncom.CoInitialize()
         try:
             while True:
@@ -77,7 +121,8 @@ class STACOMExecutor:
             pythoncom.CoUninitialize()
 
     def run(self, fn: Callable[[], T], timeout_s: float = 20.0) -> T:
-        if threading.current_thread() is self._thread:
+        thread = self._ensure_started()
+        if threading.current_thread() is thread:
             return fn()
         fut: Future[T] = Future()
         self._queue.put((fn, fut))
@@ -93,11 +138,12 @@ class STACOMExecutor:
 
 def call_with_busy_retry(fn: Callable[[], T], *, retries: int = 4, delay_s: float = 0.25) -> T:
     """Retry transient COM RPC_E_CALL_REJECTED errors before raising DOCUMENT_BUSY."""
+    com_error = pywintypes.com_error if pywintypes is not None else ()
     last_exc: Exception | None = None
     for attempt in range(retries):
         try:
             return fn()
-        except pywintypes.com_error as exc:
+        except com_error as exc:
             hresult = exc.hresult if hasattr(exc, "hresult") else (exc.args[0] if exc.args else None)
             if hresult in (RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER):
                 last_exc = exc
@@ -130,6 +176,8 @@ _IID_IDISPATCH = _GUID(
 
 def accessible_native_om(hwnd: int) -> Any | None:
     """Retrieve IDispatch via oleacc.AccessibleObjectFromWindow(OBJID_NATIVEOM)."""
+    if sys.platform != "win32" or not HAS_WIN32_COM or pythoncom is None or win32com is None:
+        return None
     oleacc = ctypes.windll.oleacc
     ptr = ctypes.c_void_p()
     res = oleacc.AccessibleObjectFromWindow(
@@ -150,6 +198,8 @@ def get_app_instances_from_windows(
     prog_id: str,
 ) -> list[tuple[int, int, bool, Any]]:
     """Return list of (hwnd, pid, is_foreground, com_app) for every visible instance."""
+    if sys.platform != "win32" or not HAS_WIN32_COM or win32com is None:
+        return []
     windows = [w for w in enumerate_office_windows() if w.app_hint == app_hint]
     if not windows:
         return []

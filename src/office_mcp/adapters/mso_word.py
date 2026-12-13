@@ -5,14 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import win32com.client
-import win32process
-
 from office_mcp.adapters.mso_common import (
     STACOMExecutor,
     call_with_busy_retry,
+    dispatch_com_app,
     ensure_window_ready_for_mutation,
     get_app_instances_from_windows,
+    get_window_pid,
     hex_to_bgr_int,
     is_mso_app_installed,
 )
@@ -159,7 +158,7 @@ class WordAdapter:
                 hid = -1
                 app_obj = self._headless_apps.get(hid)
                 if app_obj is None:
-                    app_obj = win32com.client.DispatchEx("Word.Application")
+                    app_obj = dispatch_com_app("Word.Application")
                     app_obj.Visible = False
                     app_obj.DisplayAlerts = 0
                     self._headless_apps[hid] = app_obj
@@ -180,10 +179,10 @@ class WordAdapter:
             if visible_instances:
                 hwnd, pid, is_fg, app_obj = visible_instances[0]
             else:
-                app_obj = win32com.client.DispatchEx("Word.Application")
+                app_obj = dispatch_com_app("Word.Application")
                 app_obj.Visible = True
                 hwnd = int(app_obj.ActiveWindow.Hwnd) if app_obj.Windows.Count > 0 else 0
-                pid = win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else 0
+                pid = get_window_pid(hwnd)
                 is_fg = True
 
             if path:
@@ -201,7 +200,7 @@ class WordAdapter:
             app_obj.Visible = True
             doc_hwnd = int(doc.ActiveWindow.Hwnd) if app_obj.Windows.Count > 0 else hwnd
             if not pid and doc_hwnd:
-                pid = win32process.GetWindowThreadProcessId(doc_hwnd)[1]
+                pid = get_window_pid(doc_hwnd)
             return self._build_info(doc_hwnd, pid, True, app_obj, doc, headed=True), self._doc_key(pid, doc)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -213,7 +212,7 @@ class WordAdapter:
             app_obj, doc = self._resolve_doc(target, doc_key)
             headed = target.headed and (target.process_id is None or target.process_id > 0)
             hwnd = (int(doc.ActiveWindow.Hwnd) if doc.Windows.Count > 0 else (target.hwnd or 0)) if headed else None
-            pid = target.process_id if target.process_id is not None else (win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else 0)
+            pid = target.process_id if target.process_id is not None else get_window_pid(hwnd)
             info = self._build_info(hwnd, pid, target.active, app_obj, doc, headed=headed)
             return TargetInfo(target_id=target.target_id, **info)
 
