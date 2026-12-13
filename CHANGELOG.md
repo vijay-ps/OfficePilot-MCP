@@ -1,0 +1,14 @@
+# Changelog
+
+## `0.2.0`
+
+- **Headless Default (`open_document`) + Explicit Headed Option:** New and opened files default to background headless automation (`headed=false`) across all six applications while preserving `open_visible` (`headed=true`) and attachment to open desktop windows.
+- **Full LibreOffice UNO Parity:** Tested end-to-end on LibreOffice `26.8.3.1` with Writer formatting/tables/comments/Track Changes, Calc formula-injection safety, `summarize_range` (`>5,000`-cell sheets), native Impress charts (`insert_slide_chart`), PE version detection, cached UNO connections, and dual loopback ports (`2002` headed / `2003` headless).
+- **Excel & PowerPoint Snapshot Undo:** Added fingerprint-guarded pre-mutation snapshots so `undo_last` works across Excel and PowerPoint without clobbering manual user edits (`UNDO_UNAVAILABLE` if modified).
+- **Safe Dialog Inspection & Protected View Reads:** Added `inspect_dialog` (read-only Windows UI Automation prompt/button inspection) and read-only Protected View document access without bypassing security prompts.
+- **Advanced Features & Rendered Visual Audit:** Added `summarize_range`, `manage_comments_and_changes`, `add_conditional_formatting`, `create_pivot_table`, `set_slide_effects`, and PNG-based `audit_slide_visuals` (powered by Pillow).
+- **Documentation & Tool Count (`47` Tools):** Added [Tool reference](docs/TOOLS.md), [Recipes](docs/RECIPES.md), [How it works](docs/ARCHITECTURE.md), [Errors and gotchas](docs/GOTCHAS.md), and [Example prompts](examples/example_prompts.md).
+
+## `0.1.0`
+
+- Initial release supporting Microsoft Office (`Word`, `Excel`, `PowerPoint`) and LibreOffice (`Writer`, `Calc`, `Impress`) with explicit target binding, semantic previews (`prepare_changes`/`apply_changes`), cross-suite workflows (`run_workflow_plan`), compatibility checks, task history recovery, and canonical Windows path allowlists.

@@ -1,0 +1,32 @@
+name: Feature request
+description: Request support for another Office/LibreOffice capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: What task are you trying to automate?
+    validations:
+      required: true
+  - type: dropdown
+    id: suite
+    attributes:
+      label: Target application(s)
+      multiple: true
+      options:
+        - Word
+        - Excel
+        - PowerPoint
+        - LibreOffice Writer
+        - LibreOffice Calc
+        - LibreOffice Impress
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Expected inputs, behavior, and safety expectations
+    validations:
+      required: false

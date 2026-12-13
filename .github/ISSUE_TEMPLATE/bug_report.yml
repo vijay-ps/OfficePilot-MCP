@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a bug or unexpected Office/LibreOffice behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the instruction you ran and what went wrong.
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: Office / LibreOffice application
+      options:
+        - Microsoft Word
+        - Microsoft Excel
+        - Microsoft PowerPoint
+        - LibreOffice Writer
+        - LibreOffice Calc
+        - LibreOffice Impress
+        - Cross-suite / Server core
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Window mode
+      options:
+        - Headless (open_document default)
+        - Visible desktop window (open_visible / attach_target)
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Environment versions
+      placeholder: "Windows 11, Office 2019 (16.0.x) / LibreOffice 26.8.x, office-mcp 0.2.0"
+    validations:
+      required: true
+  - type: textarea
+    id: error-payload
+    attributes:
+      label: Structured error response (`error.code` & `message`)
+      render: json
+    validations:
+      required: false
