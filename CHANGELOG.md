@@ -1,5 +1,11 @@
 # Changelog
 
+## `0.4.0`
+
+- **Inbuilt Templates, Themes, Layouts & Installed Fonts (`49` Tools):** Added `list_builtin_templates` and `apply_builtin_template`, optional `builtin_template` parameter on `open_document` and `open_visible`, full `SlideMaster.CustomLayouts` support in `manage_slide` (`two_content`, `section_header`, `title_only`, `3_column`, etc.), and Windows font registry lookup.
+- **Native-Asset MCP Instructions:** Configured `MCPServer` instructions enforcing inbuilt Office/LibreOffice templates, themes, installed fonts, and native editable charts without AI-generated images, fake shape templates, or tool-attribution watermarks.
+- **LibreOffice Feature Stability:** Guarded stub/missing shape enumeration in `find_shape` and ensured `undo_last` blocks safely with `UNDO_UNAVAILABLE` when a LibreOffice feature operation lacks a reliable undo fingerprint.
+
 ## `0.3.0`
 
 - Added Calc cell comments, comparison/color-scale/data-bar conditional formatting, and native DataPilot pivots with sum, count, and average aggregation.
