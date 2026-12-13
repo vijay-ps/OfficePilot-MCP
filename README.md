@@ -1,6 +1,7 @@
 # Office Suite MCP
 
 [![PyPI](https://img.shields.io/pypi/v/office-suite-mcp)](https://pypi.org/project/office-suite-mcp/)
+[![Glama MCP Server](https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP/badges/score.svg)](https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP)
 [![Windows CI](https://github.com/vijay-ps/Office-Suite-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/vijay-ps/Office-Suite-MCP/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/vijay-ps/Office-Suite-MCP)](https://github.com/vijay-ps/Office-Suite-MCP/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
@@ -166,6 +167,16 @@ LibreOffice runs via a local loopback (`127.0.0.1`) UNO bridge (port `2003` with
   - CLI flag: `office-mcp --allowed-dirs "C:\Path\One;D:\Path\Two"`
 - **No Dialog or Security Bypass:** Protected View documents stay read-only (`PROTECTED_VIEW` on writes) until saved as an editable copy via `save_as`; blocking modal dialogs are inspected read-only via `inspect_dialog` and never clicked automatically.
 - **Local Transport & Privacy:** Runs over local `stdio` only (no open remote ports). Any document content returned in tool responses is passed to your MCP host's configured AI model provider.
+
+---
+
+## Glama MCP Listing
+
+Browse the indexed server card, inspect all 49 tools and quality score, or test tool schemas online via [MCP Inspector](https://glama.ai/mcp/inspector) on the [Office Suite MCP Glama listing](https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP):
+
+<a href="https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/vijay-ps/Office-Suite-MCP/badge" alt="Office Suite MCP server" />
+</a>
 
 ---
 
