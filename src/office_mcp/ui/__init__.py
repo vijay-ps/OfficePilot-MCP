@@ -1,11 +1,11 @@
-"""Windows UI / HWND discovery and modal dialog / focus guards."""
+"""Windows UI / HWND discovery and read-only UIA modal dialog inspection."""
 
 from __future__ import annotations
 
 import ctypes
 import warnings
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any
 
 import win32gui
 import win32process
@@ -64,7 +64,7 @@ def enumerate_office_windows() -> list[WindowInfo]:
 
 
 def find_blocking_dialog_for_pid(pid: int) -> str | None:
-    """Detect visible modal dialog (#32770 or owned disabled-owner popup) for a process."""
+    """Detect visible modal dialog (#32770 or Office dialog class) for a process."""
     found: list[str] = []
 
     def _cb(hwnd: int, _extra: object) -> bool:
@@ -82,6 +82,57 @@ def find_blocking_dialog_for_pid(pid: int) -> str | None:
 
     win32gui.EnumWindows(_cb, None)
     return found[0] if found else None
+
+
+def inspect_blocking_dialog_details(pid: int) -> dict[str, Any] | None:
+    """Read modal dialog title, prompt text, and button labels via UIA without clicking anything."""
+    dialog_hwnds: list[int] = []
+
+    def _cb(hwnd: int, _extra: object) -> bool:
+        if not win32gui.IsWindowVisible(hwnd):
+            return True
+        _, win_pid = win32process.GetWindowThreadProcessId(hwnd)
+        if win_pid != pid:
+            return True
+        cls = win32gui.GetClassName(hwnd)
+        if cls in ("#32770", "NUIDialog", "bosa_sdm_msword", "bosa_sdm_XL9", "bosa_sdm_Mso96"):
+            dialog_hwnds.append(hwnd)
+            return False
+        return True
+
+    win32gui.EnumWindows(_cb, None)
+    if not dialog_hwnds:
+        return None
+
+    hwnd = dialog_hwnds[0]
+    title = win32gui.GetWindowText(hwnd) or win32gui.GetClassName(hwnd)
+    texts: list[str] = []
+    buttons: list[str] = []
+    try:
+        from pywinauto import Desktop  # type: ignore
+
+        win = Desktop(backend="uia").window(handle=hwnd)
+        for ctrl in win.descendants():
+            try:
+                ctype = ctrl.element_info.control_type
+                name = (ctrl.window_text() or "").strip()
+                if not name:
+                    continue
+                if ctype == "Button" and name not in buttons:
+                    buttons.append(name)
+                elif ctype in ("Text", "Edit") and name not in texts:
+                    texts.append(name[:200])
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    return {
+        "hwnd": hwnd,
+        "title": title,
+        "prompt_texts": texts[:10],
+        "buttons": buttons[:10],
+    }
 
 
 def is_window_valid(hwnd: int | None) -> bool:

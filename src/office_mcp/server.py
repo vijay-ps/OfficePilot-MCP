@@ -14,16 +14,20 @@ from office_mcp import __version__
 from mcp.server.mcpserver import MCPServer
 
 from office_mcp.adapters.lo_adapters import CalcAdapter, ImpressAdapter, WriterAdapter
+from office_mcp.adapters.lo_bridge import get_lo_bridge
 from office_mcp.adapters.mso_excel import ExcelAdapter
 from office_mcp.adapters.mso_powerpoint import PowerPointAdapter
 from office_mcp.adapters.mso_word import WordAdapter
 from office_mcp.capabilities import get_app_capabilities
 from office_mcp.contracts import (
     AppName,
+    AuditSlideVisualsInput,
     ChangeSetIdInput,
     CheckCompatibilityInput,
     CloseTargetInput,
+    ConditionalFormatInput,
     CreateChartInput,
+    CreatePivotTableInput,
     EditSlideTextInput,
     EditTableInput,
     ErrorCode,
@@ -40,9 +44,11 @@ from office_mcp.contracts import (
     ListSlidesInput,
     ListTargetsInput,
     ListTaskHistoryInput,
+    ManageCommentsInput,
     ManageSheetInput,
     ManageSlideInput,
     OfficeOperationError,
+    OpenDocumentInput,
     OpenVisibleInput,
     PrepareChangesInput,
     ReadRangeInput,
@@ -52,8 +58,10 @@ from office_mcp.contracts import (
     RunWorkflowPlanInput,
     SavePathInput,
     SetPageLayoutInput,
+    SlideEffectsInput,
     SortFilterRangeInput,
     Suite,
+    SummarizeRangeInput,
     TargetInfo,
     TargetOnlyInput,
     WriteRangeInput,
@@ -65,6 +73,7 @@ from office_mcp.preview_manager import PreviewManager
 from office_mcp.safety import AuditLogger, MutationQueueManager, PathPolicy, configure_stderr_logging
 from office_mcp.target_registry import TargetRegistry
 from office_mcp.task_history import TaskHistoryStore
+from office_mcp.ui import inspect_blocking_dialog_details
 from office_mcp.workflow_engine import WorkflowEngine
 
 logger = configure_stderr_logging()
@@ -205,6 +214,21 @@ class OfficeMCPService:
 
         return self._run_guarded("attach_target", _do, target_id=params.target_id)
 
+    def open_document(self, params: OpenDocumentInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter = self._adapter_for(params.app)
+            if adapter.suite != params.suite:
+                raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"App '{params.app.value}' does not belong to suite '{params.suite.value}'.")
+            resolved_path: str | None = None
+            if params.path:
+                resolved_path = str(self.path_policy.validate_local_path(params.path, must_exist=True))
+            with self.queues.serialize(f"{params.suite.value}:{params.app.value}"):
+                info_dict, doc_key = adapter.open_visible(resolved_path, headed=params.headed)
+            t_info = self.registry.register_or_update(info_dict, doc_key)
+            return ok_response(target=t_info, data={"opened": True, "headed": params.headed})
+
+        return self._run_guarded("open_document", _do)
+
     def open_visible(self, params: OpenVisibleInput) -> dict[str, Any]:
         def _do() -> dict[str, Any]:
             adapter = self._adapter_for(params.app)
@@ -214,11 +238,22 @@ class OfficeMCPService:
             if params.path:
                 resolved_path = str(self.path_policy.validate_local_path(params.path, must_exist=True))
             with self.queues.serialize(f"{params.suite.value}:{params.app.value}"):
-                info_dict, doc_key = adapter.open_visible(resolved_path)
+                info_dict, doc_key = adapter.open_visible(resolved_path, headed=params.headed)
             t_info = self.registry.register_or_update(info_dict, doc_key)
-            return ok_response(target=t_info, data={"opened": True})
+            return ok_response(target=t_info, data={"opened": True, "headed": params.headed})
 
         return self._run_guarded("open_visible", _do)
+
+    def inspect_dialog(self, params: TargetOnlyInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            bound = self.registry.get(params.target_id)
+            target = bound.info
+            if not target.headed or not target.process_id:
+                return ok_response(target=target, data={"blocking_dialog": None, "note": "Headless session has no desktop UI dialogs."})
+            dlg = inspect_blocking_dialog_details(target.process_id)
+            return ok_response(target=target, data={"blocking_dialog": dlg})
+
+        return self._run_guarded("inspect_dialog", _do, target_id=params.target_id)
 
     def inspect_target(self, params: InspectTargetInput) -> dict[str, Any]:
         def _do() -> dict[str, Any]:
@@ -603,6 +638,101 @@ class OfficeMCPService:
             height_pt=p.height_pt,
         )
 
+    def summarize_range(self, p: SummarizeRangeInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "summarize_range",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "summarize_range",
+            f"{p.sheet}!{p.range or 'UsedRange'}",
+            None,
+            sheet=p.sheet,
+            a1_range=p.range,
+            group_by_column=p.group_by_column,
+            value_column=p.value_column,
+            chunk_rows=p.chunk_rows,
+        )
+
+    def manage_comments_and_changes(self, p: ManageCommentsInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "manage_comments_and_changes",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER, AppName.EXCEL),
+            "manage_comments_and_changes",
+            p.sheet or (f"paragraph:{p.paragraph_index}" if p.paragraph_index is not None else "document"),
+            None,
+            operation=p.operation,
+            text=p.text,
+            paragraph_index=p.paragraph_index,
+            sheet=p.sheet,
+            cell=p.cell,
+            track_changes_enabled=p.track_changes_enabled,
+        )
+
+    def add_conditional_formatting(self, p: ConditionalFormatInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "add_conditional_formatting",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "add_conditional_formatting",
+            f"{p.sheet}!{p.range}",
+            None,
+            sheet=p.sheet,
+            a1_range=p.range,
+            rule_type=p.rule_type,
+            value1=p.value1,
+            value2=p.value2,
+            fill_hex=p.fill_hex,
+            font_color_hex=p.font_color_hex,
+        )
+
+    def create_pivot_table(self, p: CreatePivotTableInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "create_pivot_table",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "create_pivot_table",
+            f"{p.dest_sheet}!{p.dest_cell}",
+            None,
+            source_sheet=p.source_sheet,
+            source_range=p.source_range,
+            dest_sheet=p.dest_sheet,
+            dest_cell=p.dest_cell,
+            row_fields=p.row_fields,
+            data_field=p.data_field,
+            agg_func=p.agg_func,
+            table_name=p.table_name,
+        )
+
+    def set_slide_effects(self, p: SlideEffectsInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "set_slide_effects",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "set_slide_effects",
+            f"slide:{p.slide_id}",
+            None,
+            slide_id=p.slide_id,
+            transition=p.transition,
+            duration_sec=p.duration_sec,
+            shape_id=p.shape_id,
+            entrance_animation=p.entrance_animation,
+        )
+
+    def audit_slide_visuals(self, p: AuditSlideVisualsInput) -> dict[str, Any]:
+        # Validate output_dir by checking a synthetic child inside it against PathPolicy
+        probe = self.path_policy.validate_local_path(str(Path(p.output_dir) / "probe.png"))
+        return self._call_app_method(
+            "audit_slide_visuals",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "audit_slide_visuals",
+            f"slide:{p.slide_id}" if p.slide_id is not None else "slides",
+            None,
+            slide_id=p.slide_id,
+            output_dir=str(probe.parent),
+        )
+
     def insert_slide_shape(self, p: InsertSlideShapeInput) -> dict[str, Any]:
         return self._call_app_method(
             "insert_slide_shape",
@@ -640,6 +770,101 @@ class OfficeMCPService:
             height_pt=p.height_pt,
         )
 
+    def summarize_range(self, p: SummarizeRangeInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "summarize_range",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "summarize_range",
+            f"{p.sheet}!{p.range or 'UsedRange'}",
+            None,
+            sheet=p.sheet,
+            a1_range=p.range,
+            group_by_column=p.group_by_column,
+            value_column=p.value_column,
+            chunk_rows=p.chunk_rows,
+        )
+
+    def manage_comments_and_changes(self, p: ManageCommentsInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "manage_comments_and_changes",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER, AppName.EXCEL),
+            "manage_comments_and_changes",
+            p.sheet or (f"paragraph:{p.paragraph_index}" if p.paragraph_index is not None else "document"),
+            None,
+            operation=p.operation,
+            text=p.text,
+            paragraph_index=p.paragraph_index,
+            sheet=p.sheet,
+            cell=p.cell,
+            track_changes_enabled=p.track_changes_enabled,
+        )
+
+    def add_conditional_formatting(self, p: ConditionalFormatInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "add_conditional_formatting",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "add_conditional_formatting",
+            f"{p.sheet}!{p.range}",
+            None,
+            sheet=p.sheet,
+            a1_range=p.range,
+            rule_type=p.rule_type,
+            value1=p.value1,
+            value2=p.value2,
+            fill_hex=p.fill_hex,
+            font_color_hex=p.font_color_hex,
+        )
+
+    def create_pivot_table(self, p: CreatePivotTableInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "create_pivot_table",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "create_pivot_table",
+            f"{p.dest_sheet}!{p.dest_cell}",
+            None,
+            source_sheet=p.source_sheet,
+            source_range=p.source_range,
+            dest_sheet=p.dest_sheet,
+            dest_cell=p.dest_cell,
+            row_fields=p.row_fields,
+            data_field=p.data_field,
+            agg_func=p.agg_func,
+            table_name=p.table_name,
+        )
+
+    def set_slide_effects(self, p: SlideEffectsInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "set_slide_effects",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "set_slide_effects",
+            f"slide:{p.slide_id}",
+            None,
+            slide_id=p.slide_id,
+            transition=p.transition,
+            duration_sec=p.duration_sec,
+            shape_id=p.shape_id,
+            entrance_animation=p.entrance_animation,
+        )
+
+    def audit_slide_visuals(self, p: AuditSlideVisualsInput) -> dict[str, Any]:
+        # Validate output_dir by checking a synthetic child inside it against PathPolicy
+        probe = self.path_policy.validate_local_path(str(Path(p.output_dir) / "probe.png"))
+        return self._call_app_method(
+            "audit_slide_visuals",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "audit_slide_visuals",
+            f"slide:{p.slide_id}" if p.slide_id is not None else "slides",
+            None,
+            slide_id=p.slide_id,
+            output_dir=str(probe.parent),
+        )
+
     # --- Preview, Compatibility, Workflows & History ---
 
     def _dispatch_by_name(self, tool_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
@@ -666,6 +891,12 @@ class OfficeMCPService:
             "insert_slide_image": (InsertSlideImageInput, self.insert_slide_image),
             "insert_slide_shape": (InsertSlideShapeInput, self.insert_slide_shape),
             "insert_slide_chart": (InsertSlideChartInput, self.insert_slide_chart),
+            "summarize_range": (SummarizeRangeInput, self.summarize_range),
+            "manage_comments_and_changes": (ManageCommentsInput, self.manage_comments_and_changes),
+            "add_conditional_formatting": (ConditionalFormatInput, self.add_conditional_formatting),
+            "create_pivot_table": (CreatePivotTableInput, self.create_pivot_table),
+            "set_slide_effects": (SlideEffectsInput, self.set_slide_effects),
+            "audit_slide_visuals": (AuditSlideVisualsInput, self.audit_slide_visuals),
             "save_target": (TargetOnlyInput, self.save_target),
             "undo_last": (TargetOnlyInput, self.undo_last),
         }
@@ -810,10 +1041,22 @@ def attach_target(params: TargetOnlyInput) -> str:
     return _json(_service.attach_target(params))
 
 
+@mcp.tool(name="open_document", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def open_document(params: OpenDocumentInput) -> str:
+    """Open a local file or new document headless by default; pass headed=true for a visible desktop window."""
+    return _json(_service.open_document(params))
+
+
 @mcp.tool(name="open_visible", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def open_visible(params: OpenVisibleInput) -> str:
-    """Open an allowed local file or new blank document visibly without spawning a hidden instance."""
+    """Open an allowed local file or new blank document visibly (or pass headed=false for headless)."""
     return _json(_service.open_visible(params))
+
+
+@mcp.tool(name="inspect_dialog", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def inspect_dialog(params: TargetOnlyInput) -> str:
+    """Inspect any blocking modal dialog title, prompt text, and buttons via UIA without clicking anything."""
+    return _json(_service.inspect_dialog(params))
 
 
 @mcp.tool(name="inspect_target", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
@@ -978,6 +1221,42 @@ def insert_slide_chart(params: InsertSlideChartInput) -> str:
     return _json(_service.insert_slide_chart(params))
 
 
+@mcp.tool(name="summarize_range", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def summarize_range(params: SummarizeRangeInput) -> str:
+    """Summarize large Excel or Calc sheets (>5,000 cells) via automatic bounded chunked reads."""
+    return _json(_service.summarize_range(params))
+
+
+@mcp.tool(name="manage_comments_and_changes", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def manage_comments_and_changes(params: ManageCommentsInput) -> str:
+    """List or add comments in Word/Writer/Excel, or toggle Track Changes in Word/Writer."""
+    return _json(_service.manage_comments_and_changes(params))
+
+
+@mcp.tool(name="add_conditional_formatting", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def add_conditional_formatting(params: ConditionalFormatInput) -> str:
+    """Add conditional formatting rules (greater_than, less_than, between, color_scale, data_bar) in Excel."""
+    return _json(_service.add_conditional_formatting(params))
+
+
+@mcp.tool(name="create_pivot_table", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def create_pivot_table(params: CreatePivotTableInput) -> str:
+    """Create a PivotTable in Excel from a bounded source range."""
+    return _json(_service.create_pivot_table(params))
+
+
+@mcp.tool(name="set_slide_effects", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def set_slide_effects(params: SlideEffectsInput) -> str:
+    """Configure slide transitions and shape entrance animations in PowerPoint."""
+    return _json(_service.set_slide_effects(params))
+
+
+@mcp.tool(name="audit_slide_visuals", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def audit_slide_visuals(params: AuditSlideVisualsInput) -> str:
+    """Export rendered slide PNGs into a permitted folder and inspect contrast, clipping, and shape overlaps."""
+    return _json(_service.audit_slide_visuals(params))
+
+
 @mcp.tool(name="prepare_changes", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def prepare_changes(params: PrepareChangesInput) -> str:
     """Preview proposed mutations without modifying the open document; returns a state-bound change_set_id."""
@@ -1037,7 +1316,10 @@ def main() -> None:
     if args.allowed_dirs:
         os.environ["OFFICE_MCP_ALLOWED_DIRS"] = args.allowed_dirs
         _service.path_policy = PathPolicy([Path(p.strip()).resolve() for p in args.allowed_dirs.split(";") if p.strip()])
-    mcp.run()
+    try:
+        mcp.run()
+    finally:
+        get_lo_bridge().shutdown_headless()
 
 
 if __name__ == "__main__":

@@ -14,8 +14,10 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                 "suite": suite.value,
                 "app": app.value,
                 "version": version,
+                "supports_headless": True,
                 "supported_operations": [
                     "inspect_target",
+                    "inspect_dialog",
                     "replace_text",
                     "insert_text",
                     "format_text",
@@ -23,6 +25,7 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                     "edit_table",
                     "insert_image",
                     "set_page_layout",
+                    "manage_comments_and_changes",
                     "save_target",
                     "save_as",
                     "export_pdf",
@@ -35,8 +38,8 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                 ],
                 "unsupported_operations": [],
                 "notes": [
-                    "undo_last uses Word Application.UndoRecord and is blocked if user edited manually afterward.",
-                    "ProtectedViewWindows are detected and rejected with PROTECTED_VIEW.",
+                    "Supports both headless background sessions and live visible windows.",
+                    "undo_last uses Word Application.UndoRecord and blocks if user edited manually afterward.",
                 ],
             }
         if app == AppName.EXCEL:
@@ -44,28 +47,35 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                 "suite": suite.value,
                 "app": app.value,
                 "version": version,
+                "supports_headless": True,
                 "supported_operations": [
                     "inspect_target",
+                    "inspect_dialog",
                     "read_range",
+                    "summarize_range",
                     "write_range",
                     "format_range",
                     "manage_sheet",
                     "sort_filter_range",
                     "create_chart",
                     "recalculate",
+                    "manage_comments_and_changes",
+                    "add_conditional_formatting",
+                    "create_pivot_table",
                     "save_target",
                     "save_as",
                     "export_pdf",
+                    "undo_last",
                     "close_target",
                     "prepare_changes",
                     "inspect_changes",
                     "apply_changes",
                     "discard_changes",
                 ],
-                "unsupported_operations": ["undo_last"],
+                "unsupported_operations": [],
                 "notes": [
-                    "Excel COM range writes clear the native Excel undo stack; undo_last returns UNDO_UNAVAILABLE.",
-                    "Cell Edit Mode or open modal dialogs return DOCUMENT_BUSY or USER_ACTION_REQUIRED.",
+                    "undo_last uses server-side pre-mutation cell snapshots and blocks if manual edits occurred.",
+                    "summarize_range processes >5,000-cell sheets via bounded chunks.",
                 ],
             }
         if app == AppName.POWERPOINT:
@@ -73,8 +83,10 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                 "suite": suite.value,
                 "app": app.value,
                 "version": version,
+                "supports_headless": True,
                 "supported_operations": [
                     "inspect_target",
+                    "inspect_dialog",
                     "list_slides",
                     "manage_slide",
                     "edit_slide_text",
@@ -82,19 +94,22 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
                     "insert_slide_image",
                     "insert_slide_shape",
                     "insert_slide_chart",
+                    "set_slide_effects",
+                    "audit_slide_visuals",
                     "save_target",
                     "save_as",
                     "export_pdf",
+                    "undo_last",
                     "close_target",
                     "prepare_changes",
                     "inspect_changes",
                     "apply_changes",
                     "discard_changes",
                 ],
-                "unsupported_operations": ["undo_last"],
+                "unsupported_operations": [],
                 "notes": [
                     "Slides are addressed by stable SlideID rather than volatile SlideIndex.",
-                    "PDF export uses SaveAs(..., ppSaveAsPDF=32) to avoid pywin32 ExportAsFixedFormat PyOleEmpty issues.",
+                    "audit_slide_visuals exports rendered slide PNGs and measures real contrast and shape overlap.",
                 ],
             }
 
@@ -103,9 +118,10 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
         "suite": suite.value,
         "app": app.value,
         "version": version or "detected",
+        "supports_headless": True,
         "requires_uno_bridge": True,
         "notes": [
-            "Requires LibreOffice running with a local loopback UNO acceptor (127.0.0.1:2002).",
+            "Requires LibreOffice running with a local loopback UNO acceptor (127.0.0.1:2002 headed, 2003 headless).",
         ],
     }
     if app == AppName.WRITER:
@@ -115,19 +131,26 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
             "insert_text",
             "format_text",
             "insert_table",
+            "edit_table",
             "insert_image",
             "set_page_layout",
+            "manage_comments_and_changes",
             "save_target",
             "save_as",
             "export_pdf",
             "undo_last",
             "close_target",
+            "prepare_changes",
+            "inspect_changes",
+            "apply_changes",
+            "discard_changes",
         ]
-        base_lo["unsupported_operations"] = []
+        base_lo["unsupported_operations"] = ["inspect_dialog"]
     elif app == AppName.CALC:
         base_lo["supported_operations"] = [
             "inspect_target",
             "read_range",
+            "summarize_range",
             "write_range",
             "format_range",
             "manage_sheet",
@@ -139,8 +162,12 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
             "export_pdf",
             "undo_last",
             "close_target",
+            "prepare_changes",
+            "inspect_changes",
+            "apply_changes",
+            "discard_changes",
         ]
-        base_lo["unsupported_operations"] = []
+        base_lo["unsupported_operations"] = ["manage_comments_and_changes", "create_pivot_table", "add_conditional_formatting"]
     elif app == AppName.IMPRESS:
         base_lo["supported_operations"] = [
             "inspect_target",
@@ -150,11 +177,16 @@ def get_app_capabilities(suite: Suite, app: AppName, version: str = "") -> dict[
             "format_shape",
             "insert_slide_image",
             "insert_slide_shape",
+            "insert_slide_chart",
             "save_target",
             "save_as",
             "export_pdf",
             "undo_last",
             "close_target",
+            "prepare_changes",
+            "inspect_changes",
+            "apply_changes",
+            "discard_changes",
         ]
-        base_lo["unsupported_operations"] = []
+        base_lo["unsupported_operations"] = ["set_slide_effects", "audit_slide_visuals"]
     return base_lo

@@ -37,12 +37,15 @@ class WordAdapter:
         self._exec = STACOMExecutor("word")
         self._last_undo_title: dict[str, str] = {}
         self._last_undo_fp: dict[str, str] = {}
+        self._headless_apps: dict[int, Any] = {}
 
     def is_installed(self) -> bool:
         return is_mso_app_installed("winword.exe")
 
-    def _instances(self) -> list[tuple[int, int, bool, Any]]:
-        return get_app_instances_from_windows("word", ("_WwG", "_WwF", "_WwB"), "Word.Application")
+    def _instances(self) -> list[tuple[int | None, int, bool, Any]]:
+        visible = list(get_app_instances_from_windows("word", ("_WwG", "_WwF", "_WwB"), "Word.Application"))
+        headless = [(None, hid, False, app_obj) for hid, app_obj in self._headless_apps.items()]
+        return visible + headless
 
     def _doc_key(self, pid: int, doc: Any) -> str:
         full = ""
@@ -53,8 +56,8 @@ class WordAdapter:
         name = str(getattr(doc, "Name", "Document"))
         return f"word:{pid}:{full or name}"
 
-    def _resolve_doc(self, target: TargetInfo, doc_key: str) -> tuple[Any, Any]:
-        for hwnd, pid, _fg, app_obj in self._instances():
+    def _resolve_doc(self, target: TargetInfo, doc_key: str, *, allow_protected_read: bool = False) -> tuple[Any, Any]:
+        for _hwnd, pid, _fg, app_obj in self._instances():
             if target.process_id is not None and pid != target.process_id:
                 continue
             for doc in app_obj.Documents:
@@ -63,10 +66,16 @@ class WordAdapter:
             for pvw in app_obj.ProtectedViewWindows:
                 key = f"word-pv:{pid}:{pvw.SourceName}"
                 if key == doc_key:
+                    if allow_protected_read:
+                        try:
+                            return app_obj, pvw.Document
+                        except Exception:
+                            pass
                     raise OfficeOperationError(
                         ErrorCode.PROTECTED_VIEW,
                         f"'{target.title}' is open in Protected View.",
                         target=target,
+                        recovery_hint="Inspect read-only or save a user-approved editable copy via Word UI before editing.",
                     )
         raise OfficeOperationError(
             ErrorCode.STALE_TARGET,
@@ -75,7 +84,7 @@ class WordAdapter:
             recovery_hint="Run list_targets to discover current open Word documents.",
         )
 
-    def _build_info(self, hwnd: int, pid: int, is_fg: bool, app_obj: Any, doc: Any) -> dict[str, Any]:
+    def _build_info(self, hwnd: int | None, pid: int, is_fg: bool, app_obj: Any, doc: Any, *, headed: bool = True) -> dict[str, Any]:
         full = ""
         try:
             full = str(doc.FullName or "")
@@ -84,7 +93,7 @@ class WordAdapter:
         path = full if (full and Path(full).drive) else None
         active = False
         try:
-            active = is_fg and (app_obj.ActiveDocument.FullName == doc.FullName)
+            active = headed and is_fg and (app_obj.ActiveDocument.FullName == doc.FullName)
         except Exception:
             active = False
         return {
@@ -99,20 +108,23 @@ class WordAdapter:
             "protected_view": False,
             "modified": not bool(doc.Saved),
             "active": active,
+            "headed": headed,
         }
 
     def discover_targets(self) -> list[tuple[dict[str, Any], str]]:
         def _run() -> list[tuple[dict[str, Any], str]]:
             out: list[tuple[dict[str, Any], str]] = []
             for hwnd, pid, is_fg, app_obj in self._instances():
+                headed = pid > 0
                 doc_hwnd = hwnd
                 try:
                     for doc in app_obj.Documents:
-                        try:
-                            doc_hwnd = int(doc.ActiveWindow.Hwnd)
-                        except Exception:
-                            doc_hwnd = hwnd
-                        info = self._build_info(doc_hwnd, pid, is_fg, app_obj, doc)
+                        if headed:
+                            try:
+                                doc_hwnd = int(doc.ActiveWindow.Hwnd)
+                            except Exception:
+                                doc_hwnd = hwnd
+                        info = self._build_info(doc_hwnd, pid, is_fg, app_obj, doc, headed=headed)
                         out.append((info, self._doc_key(pid, doc)))
                 except Exception:
                     pass
@@ -138,14 +150,35 @@ class WordAdapter:
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
-    def open_visible(self, path: str | None) -> tuple[dict[str, Any], str]:
+    def open_visible(self, path: str | None, *, headed: bool = True) -> tuple[dict[str, Any], str]:
         if not self.is_installed():
             raise OfficeOperationError(ErrorCode.APP_NOT_INSTALLED, "Microsoft Word is not installed.")
 
         def _run() -> tuple[dict[str, Any], str]:
-            instances = self._instances()
-            if instances:
-                hwnd, pid, is_fg, app_obj = instances[0]
+            if not headed:
+                hid = -1
+                app_obj = self._headless_apps.get(hid)
+                if app_obj is None:
+                    app_obj = win32com.client.DispatchEx("Word.Application")
+                    app_obj.Visible = False
+                    app_obj.DisplayAlerts = 0
+                    self._headless_apps[hid] = app_obj
+                if path:
+                    resolved = str(Path(path).resolve())
+                    for doc in app_obj.Documents:
+                        try:
+                            if str(Path(doc.FullName).resolve()).lower() == resolved.lower():
+                                return self._build_info(None, hid, False, app_obj, doc, headed=False), self._doc_key(hid, doc)
+                        except Exception:
+                            continue
+                    doc = app_obj.Documents.Open(resolved)
+                else:
+                    doc = app_obj.Documents.Add()
+                return self._build_info(None, hid, False, app_obj, doc, headed=False), self._doc_key(hid, doc)
+
+            visible_instances = [i for i in self._instances() if i[1] > 0]
+            if visible_instances:
+                hwnd, pid, is_fg, app_obj = visible_instances[0]
             else:
                 app_obj = win32com.client.DispatchEx("Word.Application")
                 app_obj.Visible = True
@@ -159,7 +192,7 @@ class WordAdapter:
                     try:
                         if str(Path(doc.FullName).resolve()).lower() == resolved.lower():
                             doc.Activate()
-                            return self._build_info(int(doc.ActiveWindow.Hwnd), pid, True, app_obj, doc), self._doc_key(pid, doc)
+                            return self._build_info(int(doc.ActiveWindow.Hwnd), pid, True, app_obj, doc, headed=True), self._doc_key(pid, doc)
                     except Exception:
                         continue
                 doc = app_obj.Documents.Open(resolved)
@@ -169,16 +202,19 @@ class WordAdapter:
             doc_hwnd = int(doc.ActiveWindow.Hwnd) if app_obj.Windows.Count > 0 else hwnd
             if not pid and doc_hwnd:
                 pid = win32process.GetWindowThreadProcessId(doc_hwnd)[1]
-            return self._build_info(doc_hwnd, pid, True, app_obj, doc), self._doc_key(pid, doc)
+            return self._build_info(doc_hwnd, pid, True, app_obj, doc, headed=True), self._doc_key(pid, doc)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
     def validate_target(self, target: TargetInfo, doc_key: str) -> TargetInfo:
         def _run() -> TargetInfo:
+            if doc_key.startswith("word-pv:"):
+                return target
             app_obj, doc = self._resolve_doc(target, doc_key)
-            hwnd = int(doc.ActiveWindow.Hwnd) if doc.Windows.Count > 0 else (target.hwnd or 0)
-            pid = target.process_id or (win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else 0)
-            info = self._build_info(hwnd, pid, target.active, app_obj, doc)
+            headed = target.headed and (target.process_id is None or target.process_id > 0)
+            hwnd = (int(doc.ActiveWindow.Hwnd) if doc.Windows.Count > 0 else (target.hwnd or 0)) if headed else None
+            pid = target.process_id if target.process_id is not None else (win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else 0)
+            info = self._build_info(hwnd, pid, target.active, app_obj, doc, headed=headed)
             return TargetInfo(target_id=target.target_id, **info)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -212,7 +248,7 @@ class WordAdapter:
 
     def inspect_target(self, target: TargetInfo, doc_key: str, scope: str, limit: int, offset: int) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
-            app_obj, doc = self._resolve_doc(target, doc_key)
+            app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
             total_paras = int(doc.Paragraphs.Count)
             sel_text = str(app_obj.Selection.Range.Text or "")
             if scope == "selection":
@@ -279,7 +315,7 @@ class WordAdapter:
         ensure_window_ready_for_mutation(target)
 
         def _run() -> dict[str, Any]:
-            app_obj, doc = self._resolve_doc(target, doc_key)
+            app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
             rng = self._get_scope_range(app_obj, doc, scope, paragraph_index)
             text_before = str(rng.Text or "")
             occurrences = text_before.count(find)
@@ -358,7 +394,7 @@ class WordAdapter:
         ensure_window_ready_for_mutation(target)
 
         def _run() -> dict[str, Any]:
-            app_obj, doc = self._resolve_doc(target, doc_key)
+            app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
             undo_rec = app_obj.UndoRecord
             undo_rec.StartCustomRecord("office_mcp_insert_text")
             try:
@@ -449,7 +485,7 @@ class WordAdapter:
         ensure_window_ready_for_mutation(target)
 
         def _run() -> dict[str, Any]:
-            app_obj, doc = self._resolve_doc(target, doc_key)
+            app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
             if scope == "match":
                 if not match_text:
                     raise OfficeOperationError(ErrorCode.INVALID_RANGE, "match_text is required when scope='match'.")
@@ -507,7 +543,7 @@ class WordAdapter:
             raise OfficeOperationError(ErrorCode.INVALID_RANGE, "Table data dimensions exceed rows/columns.")
 
         def _run() -> dict[str, Any]:
-            app_obj, doc = self._resolve_doc(target, doc_key)
+            app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
             rng = self._get_scope_range(app_obj, doc, "document" if anchor == "document_end" else anchor, paragraph_index)
             if anchor == "document_end":
                 rng.Collapse(WD_COLLAPSE_END)
@@ -540,7 +576,7 @@ class WordAdapter:
         ensure_window_ready_for_mutation(target)
 
         def _run() -> dict[str, Any]:
-            app_obj, doc = self._resolve_doc(target, doc_key)
+            app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
             total = int(doc.Tables.Count)
             if table_index < 0 or table_index >= total:
                 raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"table_index {table_index} out of range 0..{total - 1}.")
@@ -580,7 +616,7 @@ class WordAdapter:
         ensure_window_ready_for_mutation(target)
 
         def _run() -> dict[str, Any]:
-            app_obj, doc = self._resolve_doc(target, doc_key)
+            app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
             rng = self._get_scope_range(app_obj, doc, "document" if anchor == "document_end" else anchor, paragraph_index)
             if anchor == "document_end":
                 rng.Collapse(WD_COLLAPSE_END)
@@ -647,7 +683,7 @@ class WordAdapter:
         def _run() -> TargetInfo:
             app_obj, doc = self._resolve_doc(target, doc_key)
             doc.Save()
-            return TargetInfo(target_id=target.target_id, **self._build_info(target.hwnd or 0, target.process_id or 0, target.active, app_obj, doc))
+            return TargetInfo(target_id=target.target_id, **self._build_info(target.hwnd, target.process_id or 0, target.active, app_obj, doc, headed=target.headed))
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
@@ -657,8 +693,8 @@ class WordAdapter:
         def _run() -> tuple[TargetInfo, str]:
             app_obj, doc = self._resolve_doc(target, doc_key)
             doc.SaveAs2(FileName=destination)
-            pid = target.process_id or 0
-            info = TargetInfo(target_id=target.target_id, **self._build_info(target.hwnd or 0, pid, target.active, app_obj, doc))
+            pid = target.process_id if target.process_id is not None else 0
+            info = TargetInfo(target_id=target.target_id, **self._build_info(target.hwnd, pid, target.active, app_obj, doc, headed=target.headed))
             return info, self._doc_key(pid, doc)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -702,9 +738,60 @@ class WordAdapter:
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
+    def manage_comments_and_changes(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        operation: str,
+        text: str | None = None,
+        paragraph_index: int | None = None,
+        track_changes_enabled: bool | None = None,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        if operation != "list":
+            ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            app_obj, doc = self._resolve_doc(target, doc_key, allow_protected_read=(operation == "list"))
+            if operation == "list":
+                comments = []
+                for c in doc.Comments:
+                    comments.append(
+                        {
+                            "index": int(c.Index),
+                            "author": str(c.Author or ""),
+                            "text": str(c.Range.Text or ""),
+                            "scope_text": str(c.Scope.Text or "")[:120],
+                        }
+                    )
+                revisions = []
+                for idx, rev in enumerate(doc.Revisions):
+                    if idx >= 50:
+                        break
+                    revisions.append({"author": str(rev.Author or ""), "type": int(rev.Type), "text": str(rev.Range.Text or "")[:120]})
+                return {
+                    "track_revisions": bool(doc.TrackRevisions),
+                    "comments": comments,
+                    "revisions_preview": revisions,
+                    "total_revisions": int(doc.Revisions.Count),
+                }
+            if operation == "add":
+                if not text:
+                    raise OfficeOperationError(ErrorCode.INVALID_RANGE, "text is required to add a comment.")
+                rng = self._get_scope_range(app_obj, doc, "paragraph" if paragraph_index is not None else "selection", paragraph_index)
+                c = doc.Comments.Add(Range=rng, Text=text)
+                return {"comment_index": int(c.Index), "verified": True}
+            if operation == "toggle_track_changes":
+                doc.TrackRevisions = bool(True if track_changes_enabled is None else track_changes_enabled)
+                return {"track_revisions": bool(doc.TrackRevisions), "verified": True}
+            raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"Unsupported operation '{operation}'.")
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
     def close_target(self, target: TargetInfo, doc_key: str, save_changes: bool, discard_unsaved: bool) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
-            _app, doc = self._resolve_doc(target, doc_key)
+            app_obj, doc = self._resolve_doc(target, doc_key)
             dirty = not bool(doc.Saved)
             if dirty and not save_changes and not discard_unsaved:
                 raise OfficeOperationError(
@@ -713,6 +800,11 @@ class WordAdapter:
                     target=target,
                 )
             doc.Close(SaveChanges=-1 if save_changes else 0)
+            if target.process_id is not None and target.process_id < 0 and int(app_obj.Documents.Count) == 0:
+                try:
+                    app_obj.Quit(0)
+                finally:
+                    self._headless_apps.pop(target.process_id, None)
             return {"closed": True, "saved": save_changes}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))

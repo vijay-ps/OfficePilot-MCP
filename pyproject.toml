@@ -1,7 +1,7 @@
 [project]
 name = "office-mcp"
-version = "0.1.0"
-description = "Local Windows MCP server for controlling visible Microsoft Office and LibreOffice desktop documents"
+version = "0.2.0"
+description = "Local Windows MCP server for Microsoft Office and LibreOffice documents (headless default or live visible)"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -22,6 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "mcp>=2.0.0",
+    "pillow>=10.0.0",
     "pydantic>=2.10.0",
     "pywin32>=308; sys_platform == 'win32'",
     "pywinauto>=0.6.8; sys_platform == 'win32'",

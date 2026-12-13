@@ -9,7 +9,19 @@ import time
 import pytest
 from pydantic import ValidationError
 
-from office_mcp.contracts import ErrorCode, OfficeOperationError, ReplaceTextInput, err_response, ok_response
+from office_mcp.capabilities import get_app_capabilities
+from office_mcp.contracts import (
+    AppName,
+    ErrorCode,
+    OfficeOperationError,
+    OpenDocumentInput,
+    OpenVisibleInput,
+    ReplaceTextInput,
+    Suite,
+    SummarizeRangeInput,
+    err_response,
+    ok_response,
+)
 from office_mcp.safety import MutationQueueManager, PathPolicy
 from office_mcp.server import mcp
 
@@ -93,7 +105,9 @@ def test_fastmcp_registers_all_tools() -> None:
         "list_targets",
         "get_capabilities",
         "attach_target",
+        "open_document",
         "open_visible",
+        "inspect_dialog",
         "inspect_target",
         "save_target",
         "save_as",
@@ -101,10 +115,18 @@ def test_fastmcp_registers_all_tools() -> None:
         "undo_last",
         "close_target",
         "replace_text",
+        "edit_table",
         "read_range",
+        "summarize_range",
         "write_range",
+        "manage_comments_and_changes",
+        "add_conditional_formatting",
+        "create_pivot_table",
         "list_slides",
         "manage_slide",
+        "insert_slide_chart",
+        "set_slide_effects",
+        "audit_slide_visuals",
         "prepare_changes",
         "inspect_changes",
         "apply_changes",
@@ -115,3 +137,23 @@ def test_fastmcp_registers_all_tools() -> None:
         "recover_task",
     ):
         assert required in names
+    assert len(names) == 47
+
+
+def test_v2_headless_defaults_and_capabilities() -> None:
+    doc_default = OpenDocumentInput(suite=Suite.MICROSOFT, app=AppName.EXCEL)
+    assert doc_default.headed is False
+    vis_default = OpenVisibleInput(suite=Suite.MICROSOFT, app=AppName.EXCEL)
+    assert vis_default.headed is True
+    sr = SummarizeRangeInput(target_id="x1", sheet="Sheet1")
+    assert sr.chunk_rows == 2000
+
+    for suite in (Suite.MICROSOFT, Suite.LIBREOFFICE):
+        for app in (
+            (AppName.WORD, AppName.EXCEL, AppName.POWERPOINT)
+            if suite == Suite.MICROSOFT
+            else (AppName.WRITER, AppName.CALC, AppName.IMPRESS)
+        ):
+            cap = get_app_capabilities(suite, app)
+            assert cap["supports_headless"] is True
+            assert "undo_last" in cap["supported_operations"]

@@ -159,7 +159,15 @@ class WorkflowEngine:
             rec_method = (
                 "inverse_operation"
                 if inverse_tool
-                else ("undo_record" if target_info.get("app") == "word" else "user_action_required")
+                else (
+                    "undo_record"
+                    if target_info.get("app") == "word"
+                    or (
+                        target_info.get("app") in ("excel", "powerpoint", "writer", "calc", "impress")
+                        and step.tool in ("insert_text", "replace_text", "write_range", "edit_slide_text")
+                    )
+                    else "user_action_required"
+                )
             )
 
             step_results[step.step_id] = data

@@ -20,6 +20,7 @@ from office_mcp.ui import (
     enumerate_office_windows,
     find_blocking_dialog_for_pid,
     find_child_windows,
+    inspect_blocking_dialog_details,
     is_window_enabled,
     is_window_valid,
 )
@@ -179,30 +180,34 @@ def get_app_instances_from_windows(
 
 
 def ensure_window_ready_for_mutation(target: TargetInfo) -> None:
-    """Verify HWND still exists and is not blocked by a modal dialog."""
-    if target.hwnd is not None and not is_window_valid(target.hwnd):
-        raise OfficeOperationError(
-            ErrorCode.STALE_TARGET,
-            f"Target window for '{target.title}' no longer exists (app or document may have been closed).",
-            target=target,
-            recovery_hint="Run list_targets and attach_target again.",
-        )
-    if target.process_id is not None:
-        dialog_title = find_blocking_dialog_for_pid(target.process_id)
-        if dialog_title:
+    """Verify target state, UI window validity (if headed), and modal dialog absence."""
+    if target.headed:
+        if target.hwnd is not None and not is_window_valid(target.hwnd):
+            raise OfficeOperationError(
+                ErrorCode.STALE_TARGET,
+                f"Target window for '{target.title}' no longer exists (app or document may have been closed).",
+                target=target,
+                recovery_hint="Run list_targets and attach_target again.",
+            )
+        if target.process_id is not None:
+            dialog_info = inspect_blocking_dialog_details(target.process_id)
+            if dialog_info:
+                prompts = "; ".join(dialog_info.get("prompt_texts", [])[:3])
+                btns = ", ".join(dialog_info.get("buttons", [])[:5])
+                hint = f"Dialog prompt: {prompts}. Available buttons: [{btns}]." if (prompts or btns) else "Dismiss or complete the dialog in the Office window before retrying."
+                raise OfficeOperationError(
+                    ErrorCode.USER_ACTION_REQUIRED,
+                    f"A modal dialog ('{dialog_info['title']}') is blocking '{target.title}'.",
+                    target=target,
+                    recovery_hint=hint,
+                )
+        if target.hwnd is not None and not is_window_enabled(target.hwnd):
             raise OfficeOperationError(
                 ErrorCode.USER_ACTION_REQUIRED,
-                f"A modal dialog ('{dialog_title}') is blocking '{target.title}'.",
+                f"Window for '{target.title}' is disabled (likely waiting on a dialog or prompt).",
                 target=target,
-                recovery_hint="Dismiss or complete the dialog in the Office window before retrying.",
+                recovery_hint="Check the Office window for an open prompt or dialog.",
             )
-    if target.hwnd is not None and not is_window_enabled(target.hwnd):
-        raise OfficeOperationError(
-            ErrorCode.USER_ACTION_REQUIRED,
-            f"Window for '{target.title}' is disabled (likely waiting on a dialog or prompt).",
-            target=target,
-            recovery_hint="Check the Office window for an open prompt or dialog.",
-        )
     if target.protected_view:
         raise OfficeOperationError(
             ErrorCode.PROTECTED_VIEW,

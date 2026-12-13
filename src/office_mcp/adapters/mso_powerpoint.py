@@ -38,12 +38,16 @@ class PowerPointAdapter:
 
     def __init__(self) -> None:
         self._exec = STACOMExecutor("powerpoint")
+        self._headless_apps: dict[int, Any] = {}
+        self._undo_stack: dict[str, list[dict[str, Any]]] = {}
 
     def is_installed(self) -> bool:
         return is_mso_app_installed("powerpnt.exe")
 
-    def _instances(self) -> list[tuple[int, int, bool, Any]]:
-        return get_app_instances_from_windows("powerpoint", ("paneClassDC", "mdiClass"), "PowerPoint.Application")
+    def _instances(self) -> list[tuple[int | None, int, bool, Any]]:
+        visible = list(get_app_instances_from_windows("powerpoint", ("paneClassDC", "mdiClass"), "PowerPoint.Application"))
+        headless = [(None, hid, False, app_obj) for hid, app_obj in self._headless_apps.items()]
+        return visible + headless
 
     def _doc_key(self, pid: int, pres: Any) -> str:
         full = ""
@@ -53,8 +57,8 @@ class PowerPointAdapter:
             full = ""
         return f"powerpoint:{pid}:{full or pres.Name}"
 
-    def _resolve_pres(self, target: TargetInfo, doc_key: str) -> tuple[Any, Any]:
-        for hwnd, pid, _fg, app_obj in self._instances():
+    def _resolve_pres(self, target: TargetInfo, doc_key: str, *, allow_protected_read: bool = False) -> tuple[Any, Any]:
+        for _hwnd, pid, _fg, app_obj in self._instances():
             if target.process_id is not None and pid != target.process_id:
                 continue
             for pres in app_obj.Presentations:
@@ -62,10 +66,20 @@ class PowerPointAdapter:
                     return app_obj, pres
             for pvw in app_obj.ProtectedViewWindows:
                 if f"ppt-pv:{pid}:{pvw.SourceName}" == doc_key:
-                    raise OfficeOperationError(ErrorCode.PROTECTED_VIEW, f"'{target.title}' is open in Protected View.", target=target)
+                    if allow_protected_read:
+                        try:
+                            return app_obj, pvw.Presentation
+                        except Exception:
+                            pass
+                    raise OfficeOperationError(
+                        ErrorCode.PROTECTED_VIEW,
+                        f"'{target.title}' is open in Protected View.",
+                        target=target,
+                        recovery_hint="Inspect read-only or save a user-approved editable copy via PowerPoint UI before editing.",
+                    )
         raise OfficeOperationError(ErrorCode.STALE_TARGET, f"Presentation '{target.title}' is no longer open.", target=target)
 
-    def _build_info(self, hwnd: int, pid: int, is_fg: bool, app_obj: Any, pres: Any) -> dict[str, Any]:
+    def _build_info(self, hwnd: int | None, pid: int, is_fg: bool, app_obj: Any, pres: Any, *, headed: bool = True) -> dict[str, Any]:
         full = ""
         try:
             full = str(pres.FullName or "")
@@ -74,7 +88,7 @@ class PowerPointAdapter:
         path = full if (full and Path(full).drive) else None
         active = False
         try:
-            active = is_fg and (app_obj.ActivePresentation.FullName == pres.FullName)
+            active = headed and is_fg and (app_obj.ActivePresentation.FullName == pres.FullName)
         except Exception:
             active = False
         return {
@@ -89,29 +103,50 @@ class PowerPointAdapter:
             "protected_view": False,
             "modified": not bool(pres.Saved),
             "active": active,
+            "headed": headed,
         }
 
     def discover_targets(self) -> list[tuple[dict[str, Any], str]]:
         def _run() -> list[tuple[dict[str, Any], str]]:
             out: list[tuple[dict[str, Any], str]] = []
             for hwnd, pid, is_fg, app_obj in self._instances():
+                headed = pid > 0
                 try:
                     for pres in app_obj.Presentations:
-                        out.append((self._build_info(hwnd, pid, is_fg, app_obj, pres), self._doc_key(pid, pres)))
+                        out.append((self._build_info(hwnd if headed else None, pid, is_fg, app_obj, pres, headed=headed), self._doc_key(pid, pres)))
                 except Exception:
                     pass
             return out
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
-    def open_visible(self, path: str | None) -> tuple[dict[str, Any], str]:
+    def open_visible(self, path: str | None, *, headed: bool = True) -> tuple[dict[str, Any], str]:
         if not self.is_installed():
             raise OfficeOperationError(ErrorCode.APP_NOT_INSTALLED, "Microsoft PowerPoint is not installed.")
 
         def _run() -> tuple[dict[str, Any], str]:
-            instances = self._instances()
-            if instances:
-                hwnd, pid, _fg, app_obj = instances[0]
+            if not headed:
+                hid = -1
+                app_obj = self._headless_apps.get(hid)
+                if app_obj is None:
+                    app_obj = win32com.client.DispatchEx("PowerPoint.Application")
+                    self._headless_apps[hid] = app_obj
+                if path:
+                    resolved = str(Path(path).resolve())
+                    for pres in app_obj.Presentations:
+                        try:
+                            if str(Path(pres.FullName).resolve()).lower() == resolved.lower():
+                                return self._build_info(None, hid, False, app_obj, pres, headed=False), self._doc_key(hid, pres)
+                        except Exception:
+                            continue
+                    pres = app_obj.Presentations.Open(resolved, WithWindow=0)
+                else:
+                    pres = app_obj.Presentations.Add(WithWindow=0)
+                return self._build_info(None, hid, False, app_obj, pres, headed=False), self._doc_key(hid, pres)
+
+            visible_instances = [i for i in self._instances() if i[1] > 0]
+            if visible_instances:
+                hwnd, pid, _fg, app_obj = visible_instances[0]
             else:
                 app_obj = win32com.client.DispatchEx("PowerPoint.Application")
                 app_obj.Visible = -1
@@ -123,7 +158,7 @@ class PowerPointAdapter:
                 for pres in app_obj.Presentations:
                     try:
                         if str(Path(pres.FullName).resolve()).lower() == resolved.lower():
-                            return self._build_info(hwnd, pid, True, app_obj, pres), self._doc_key(pid, pres)
+                            return self._build_info(hwnd, pid, True, app_obj, pres, headed=True), self._doc_key(pid, pres)
                     except Exception:
                         continue
                 pres = app_obj.Presentations.Open(resolved, WithWindow=-1)
@@ -134,16 +169,19 @@ class PowerPointAdapter:
                 if ppt_wins:
                     hwnd = ppt_wins[0].hwnd
                     pid = ppt_wins[0].pid
-            return self._build_info(hwnd, pid, True, app_obj, pres), self._doc_key(pid, pres)
+            return self._build_info(hwnd, pid, True, app_obj, pres, headed=True), self._doc_key(pid, pres)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
     def validate_target(self, target: TargetInfo, doc_key: str) -> TargetInfo:
         def _run() -> TargetInfo:
+            if doc_key.startswith("ppt-pv:"):
+                return target
             app_obj, pres = self._resolve_pres(target, doc_key)
+            headed = target.headed and (target.process_id is None or target.process_id > 0)
             return TargetInfo(
                 target_id=target.target_id,
-                **self._build_info(target.hwnd or 0, target.process_id or 0, target.active, app_obj, pres),
+                **self._build_info(target.hwnd if headed else None, target.process_id or 0, target.active, app_obj, pres, headed=headed),
             )
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -181,7 +219,7 @@ class PowerPointAdapter:
 
     def list_slides(self, target: TargetInfo, doc_key: str, *, limit: int, offset: int) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
-            _app, pres = self._resolve_pres(target, doc_key)
+            _app, pres = self._resolve_pres(target, doc_key, allow_protected_read=True)
             total = int(pres.Slides.Count)
             slide_w = float(pres.PageSetup.SlideWidth)
             slide_h = float(pres.PageSetup.SlideHeight)
@@ -332,11 +370,22 @@ class PowerPointAdapter:
                     raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"Slide {slide_id} has no text shapes.")
 
             tr = target_shape.TextFrame.TextRange
+            prev_text = str(tr.Text or "")
             if mode == "append":
-                tr.Text = str(tr.Text or "") + text
+                tr.Text = prev_text + text
             else:
                 tr.Text = text
-            return {"slide_id": slide_id, "shape_id": int(target_shape.Id), "verified": text in str(tr.Text)}
+            after_text = str(tr.Text or "")
+            self._undo_stack.setdefault(target.target_id, []).append(
+                {
+                    "kind": "edit_text",
+                    "slide_id": slide_id,
+                    "shape_id": int(target_shape.Id),
+                    "prev_text": prev_text,
+                    "after_fp": compute_fingerprint(after_text),
+                }
+            )
+            return {"slide_id": slide_id, "shape_id": int(target_shape.Id), "verified": text in after_text}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
@@ -483,7 +532,7 @@ class PowerPointAdapter:
             pres.Save()
             return TargetInfo(
                 target_id=target.target_id,
-                **self._build_info(target.hwnd or 0, target.process_id or 0, target.active, app_obj, pres),
+                **self._build_info(target.hwnd, target.process_id or 0, target.active, app_obj, pres, headed=target.headed),
             )
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -494,10 +543,10 @@ class PowerPointAdapter:
         def _run() -> tuple[TargetInfo, str]:
             app_obj, pres = self._resolve_pres(target, doc_key)
             pres.SaveAs(destination)
-            pid = target.process_id or 0
+            pid = target.process_id if target.process_id is not None else 0
             info = TargetInfo(
                 target_id=target.target_id,
-                **self._build_info(target.hwnd or 0, pid, target.active, app_obj, pres),
+                **self._build_info(target.hwnd, pid, target.active, app_obj, pres, headed=target.headed),
             )
             return info, self._doc_key(pid, pres)
 
@@ -516,15 +565,139 @@ class PowerPointAdapter:
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
     def undo_last(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
-        raise OfficeOperationError(
-            ErrorCode.UNDO_UNAVAILABLE,
-            "PowerPoint COM does not provide a safe non-focus-dependent undo API.",
-            target=target,
-        )
+        ensure_window_ready_for_mutation(target)
+        stack = self._undo_stack.get(target.target_id, [])
+        if not stack:
+            raise OfficeOperationError(
+                ErrorCode.UNDO_UNAVAILABLE,
+                "No recorded server snapshot is available to undo safely for this presentation.",
+                target=target,
+            )
+        snap = stack[-1]
+
+        def _run() -> dict[str, Any]:
+            _app, pres = self._resolve_pres(target, doc_key)
+            if snap["kind"] == "edit_text":
+                slide = self._find_slide(pres, snap["slide_id"])
+                matches = [shp for shp in slide.Shapes if int(shp.Id) == snap["shape_id"]]
+                if not matches or not matches[0].HasTextFrame:
+                    raise OfficeOperationError(ErrorCode.UNDO_UNAVAILABLE, "Target shape was deleted or changed manually.", target=target)
+                tr = matches[0].TextFrame.TextRange
+                if compute_fingerprint(str(tr.Text or "")) != snap["after_fp"]:
+                    raise OfficeOperationError(
+                        ErrorCode.UNDO_UNAVAILABLE,
+                        "Shape text was manually modified after the last server edit; refusing to overwrite manual edits.",
+                        target=target,
+                    )
+                tr.Text = snap["prev_text"]
+                stack.pop()
+                return {"undone": True, "slide_id": snap["slide_id"], "shape_id": snap["shape_id"]}
+            raise OfficeOperationError(ErrorCode.UNDO_UNAVAILABLE, "Snapshot kind cannot be undone safely.", target=target)
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def set_slide_effects(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        slide_id: int,
+        transition: str | None = None,
+        duration_sec: float = 0.75,
+        shape_id: int | None = None,
+        entrance_animation: str | None = None,
+    ) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+        trans_map = {"none": 0, "fade": 3849, "push": 3853, "wipe": 3846}  # ppEffectFade, PushDown, WipeRight
+        anim_map = {"appear": 1, "fade": 10, "fly_in": 2}  # msoAnimEffectAppear, Fade, Fly
+
+        def _run() -> dict[str, Any]:
+            _app, pres = self._resolve_pres(target, doc_key)
+            slide = self._find_slide(pres, slide_id)
+            if transition is not None:
+                slide.SlideShowTransition.EntryEffect = trans_map[transition]
+                slide.SlideShowTransition.Duration = float(duration_sec)
+            if entrance_animation is not None:
+                if shape_id is None:
+                    raise OfficeOperationError(ErrorCode.INVALID_RANGE, "shape_id is required when setting entrance_animation.")
+                matches = [s for s in slide.Shapes if int(s.Id) == shape_id]
+                if not matches:
+                    raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"ShapeID {shape_id} not found on slide {slide_id}.")
+                slide.TimeLine.MainSequence.AddEffect(matches[0], anim_map[entrance_animation], 0, 1)
+            return {
+                "slide_id": slide_id,
+                "transition": transition,
+                "entrance_animation": entrance_animation,
+                "verified": True,
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def audit_slide_visuals(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        slide_id: int | None = None,
+        output_dir: str,
+    ) -> dict[str, Any]:
+        from PIL import Image, ImageStat
+
+        out_path = Path(output_dir)
+        out_path.mkdir(parents=True, exist_ok=True)
+
+        def _run() -> dict[str, Any]:
+            _app, pres = self._resolve_pres(target, doc_key)
+            slides_to_check = [self._find_slide(pres, slide_id)] if slide_id is not None else list(pres.Slides)
+            slide_w = float(pres.PageSetup.SlideWidth)
+            slide_h = float(pres.PageSetup.SlideHeight)
+            findings: list[dict[str, Any]] = []
+
+            for s in slides_to_check:
+                sid = int(s.SlideID)
+                png_file = out_path / f"slide_{sid}.png"
+                s.Export(str(png_file), "PNG", 960, 540)
+                with Image.open(png_file) as img:
+                    rgb = img.convert("RGB")
+                    stat = ImageStat.Stat(rgb)
+                    # Stddev across RGB channels checks visual contrast / blankness
+                    avg_stddev = round(sum(stat.stddev) / 3.0, 2)
+                    mean_luma = round(sum(stat.mean) / 3.0, 2)
+
+                # Check shape overlaps & out-of-bounds
+                boxes: list[tuple[int, float, float, float, float]] = []
+                oob: list[int] = []
+                overlaps: list[tuple[int, int]] = []
+                for shp in s.Shapes:
+                    sh_id = int(shp.Id)
+                    l, t, w, h = float(shp.Left), float(shp.Top), float(shp.Width), float(shp.Height)
+                    if l < 0 or t < 0 or (l + w) > slide_w + 1 or (t + h) > slide_h + 1:
+                        oob.append(sh_id)
+                    for prev_id, pl, pt, pr, pb in boxes:
+                        if l < pr and (l + w) > pl and t < pb and (t + h) > pt:
+                            overlaps.append((prev_id, sh_id))
+                    boxes.append((sh_id, l, t, l + w, t + h))
+
+                findings.append(
+                    {
+                        "slide_id": sid,
+                        "position": int(s.SlideIndex),
+                        "rendered_png": str(png_file),
+                        "pixel_size": [960, 540],
+                        "mean_luminance": mean_luma,
+                        "contrast_stddev": avg_stddev,
+                        "low_contrast_warning": avg_stddev < 8.0,
+                        "out_of_bounds_shapes": oob,
+                        "overlapping_shapes": overlaps,
+                    }
+                )
+            return {"audited_count": len(findings), "slides": findings}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
 
     def close_target(self, target: TargetInfo, doc_key: str, save_changes: bool, discard_unsaved: bool) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
-            _app, pres = self._resolve_pres(target, doc_key)
+            app_obj, pres = self._resolve_pres(target, doc_key)
             dirty = not bool(pres.Saved)
             if dirty and not save_changes and not discard_unsaved:
                 raise OfficeOperationError(
@@ -535,6 +708,11 @@ class PowerPointAdapter:
             if save_changes and target.path:
                 pres.Save()
             pres.Close()
+            if target.process_id is not None and target.process_id < 0 and int(app_obj.Presentations.Count) == 0:
+                try:
+                    app_obj.Quit()
+                finally:
+                    self._headless_apps.pop(target.process_id, None)
             return {"closed": True, "saved": save_changes}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))

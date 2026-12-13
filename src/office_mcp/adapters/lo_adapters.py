@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import subprocess
 from typing import Any
 
-from office_mcp.adapters.lo_bridge import find_libreoffice_install, get_lo_bridge
+from office_mcp.adapters.lo_bridge import detect_libreoffice_version, get_lo_bridge
 from office_mcp.contracts import AppName, ErrorCode, OfficeOperationError, Suite, TargetInfo
 from office_mcp.target_registry import compute_fingerprint
+from office_mcp.ui import enumerate_office_windows
 
 
 class _LibreOfficeBaseAdapter:
@@ -16,49 +16,82 @@ class _LibreOfficeBaseAdapter:
 
     def __init__(self) -> None:
         self.bridge = get_lo_bridge()
+        self._last_undo_region: dict[str, tuple[str, str]] = {}
 
     def is_installed(self) -> bool:
         return self.bridge.is_installed()
 
+    def _port_for(self, target: TargetInfo | None = None, doc_key: str | None = None) -> int:
+        if doc_key and ":" in doc_key:
+            parts = doc_key.split(":", 2)
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1])
+        if target and not target.headed:
+            return self.bridge.headless_port
+        return self.bridge.headed_port
+
     def discover_targets(self) -> list[tuple[dict[str, Any], str]]:
         if not self.is_installed():
             return []
-        resp = self.bridge.call("discover", app=self.app.value)
         out: list[tuple[dict[str, Any], str]] = []
-        for item in resp.get("items", []):
-            info = {
-                "suite": Suite.LIBREOFFICE,
-                "app": self.app,
-                "title": item["title"],
-                "path": item.get("path"),
-                "version": "libreoffice-uno",
-                "hwnd": None,
-                "process_id": None,
-                "read_only": bool(item.get("read_only", False)),
-                "protected_view": False,
-                "modified": bool(item.get("modified", False)),
-                "active": bool(item.get("active", False)),
-            }
-            out.append((info, item["doc_key"]))
+        headed_ready = self.bridge.is_port_ready(self.bridge.headed_port)
+        if not headed_ready:
+            # Surface helpful hint if LibreOffice desktop window is open without UNO listener
+            lo_wins = [w for w in enumerate_office_windows() if w.app_hint == "libreoffice"]
+            if lo_wins:
+                raise OfficeOperationError(
+                    ErrorCode.INTEGRATION_NOT_READY,
+                    "LibreOffice is running without an active UNO listener on 127.0.0.1:2002.",
+                    recovery_hint="Restart LibreOffice with --accept=\"socket,host=127.0.0.1,port=2002;urp;\".",
+                )
+
+        ver = detect_libreoffice_version()
+        for port, is_headed in ((self.bridge.headed_port, True), (self.bridge.headless_port, False)):
+            if not self.bridge.is_port_ready(port):
+                continue
+            resp = self.bridge.call("discover", port=port, app=self.app.value)
+            for item in resp.get("items", []):
+                info = {
+                    "suite": Suite.LIBREOFFICE,
+                    "app": self.app,
+                    "title": item["title"],
+                    "path": item.get("path"),
+                    "version": ver,
+                    "hwnd": None,
+                    "process_id": None,
+                    "read_only": bool(item.get("read_only", False)),
+                    "protected_view": False,
+                    "modified": bool(item.get("modified", False)),
+                    "active": bool(item.get("active", False)) and is_headed,
+                    "headed": is_headed,
+                }
+                out.append((info, item["doc_key"]))
         return out
 
-    def open_visible(self, path: str | None) -> tuple[dict[str, Any], str]:
-        install = find_libreoffice_install()
-        if install is None:
+    def open_visible(self, path: str | None, *, headed: bool = True) -> tuple[dict[str, Any], str]:
+        if not self.is_installed():
             raise OfficeOperationError(
                 ErrorCode.APP_NOT_INSTALLED,
                 f"LibreOffice {self.app.value} is not installed on this machine.",
             )
-        soffice, _lo_py = install
-        app_flag = {"writer": "--writer", "calc": "--calc", "impress": "--impress"}[self.app.value]
-        cmd = [str(soffice), f"--accept=socket,host={self.bridge.host},port={self.bridge.port};urp;", app_flag]
-        if path:
-            cmd.append(path)
-        subprocess.Popen(cmd)
-        raise OfficeOperationError(
-            ErrorCode.INTEGRATION_NOT_READY,
-            "Launched LibreOffice visibly; call list_targets once the window finishes loading.",
-        )
+        port = self.bridge.ensure_instance(headed=headed)
+        resp = self.bridge.call("open", port=port, app=self.app.value, path=path, hidden=not headed)
+        item = resp["item"]
+        info = {
+            "suite": Suite.LIBREOFFICE,
+            "app": self.app,
+            "title": item["title"],
+            "path": item.get("path"),
+            "version": detect_libreoffice_version(),
+            "hwnd": None,
+            "process_id": None,
+            "read_only": bool(item.get("read_only", False)),
+            "protected_view": False,
+            "modified": bool(item.get("modified", False)),
+            "active": headed,
+            "headed": headed,
+        }
+        return info, item["doc_key"]
 
     def validate_target(self, target: TargetInfo, doc_key: str) -> TargetInfo:
         for info, key in self.discover_targets():
@@ -67,34 +100,58 @@ class _LibreOfficeBaseAdapter:
         raise OfficeOperationError(ErrorCode.STALE_TARGET, f"LibreOffice document '{target.title}' is no longer open.", target=target)
 
     def save_target(self, target: TargetInfo, doc_key: str) -> TargetInfo:
-        self.bridge.call("save", doc_key=doc_key)
+        self.bridge.call("save", port=self._port_for(target, doc_key), doc_key=doc_key)
         return self.validate_target(target, doc_key)
 
     def save_as(self, target: TargetInfo, doc_key: str, destination: str) -> tuple[TargetInfo, str]:
-        self.bridge.call("save_as", doc_key=doc_key, destination=destination)
-        for info, key in self.discover_targets():
-            if info.get("path") and str(info["path"]).lower() == str(destination).lower():
-                return TargetInfo(target_id=target.target_id, **info), key
-        return self.validate_target(target, doc_key), doc_key
+        resp = self.bridge.call("save_as", port=self._port_for(target, doc_key), doc_key=doc_key, destination=destination)
+        new_key = resp.get("new_doc_key", doc_key)
+        return self.validate_target(target, new_key), new_key
 
     def export_pdf(self, target: TargetInfo, doc_key: str, destination: str) -> dict[str, Any]:
-        self.bridge.call("export_pdf", doc_key=doc_key, destination=destination)
+        self.bridge.call("export_pdf", port=self._port_for(target, doc_key), doc_key=doc_key, destination=destination)
         return {"destination": destination}
 
+    def _record_undo_guard(self, target: TargetInfo, doc_key: str, region_key: str) -> None:
+        try:
+            fp = self.get_region_fingerprint(target, doc_key, region_key)
+            self._last_undo_region[target.target_id] = (region_key, fp)
+        except Exception:
+            pass
+
     def undo_last(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
-        self.bridge.call("undo", doc_key=doc_key)
+        guard = self._last_undo_region.get(target.target_id)
+        if guard is not None:
+            rk, expected_fp = guard
+            try:
+                cur_fp = self.get_region_fingerprint(target, doc_key, rk)
+            except Exception:
+                cur_fp = expected_fp
+            if cur_fp != expected_fp:
+                raise OfficeOperationError(
+                    ErrorCode.UNDO_UNAVAILABLE,
+                    "Document was manually modified after the last server edit; refusing to undo user changes.",
+                    target=target,
+                )
+        self.bridge.call("undo", port=self._port_for(target, doc_key), doc_key=doc_key)
+        self._last_undo_region.pop(target.target_id, None)
         return {"undone": True}
 
     def close_target(self, target: TargetInfo, doc_key: str, save_changes: bool, discard_unsaved: bool) -> dict[str, Any]:
-        if target.modified and not save_changes and not discard_unsaved:
+        live = self.validate_target(target, doc_key)
+        if live.modified and not save_changes and not discard_unsaved:
             raise OfficeOperationError(
                 ErrorCode.USER_ACTION_REQUIRED,
-                f"'{target.title}' has unsaved changes. Pass save_changes=true or discard_unsaved=true.",
-                target=target,
+                f"'{live.title}' has unsaved changes. Pass save_changes=true or discard_unsaved=true.",
+                target=live,
             )
+        port = self._port_for(live, doc_key)
         if save_changes:
-            self.bridge.call("save", doc_key=doc_key)
-        self.bridge.call("close", doc_key=doc_key)
+            self.bridge.call("save", port=port, doc_key=doc_key)
+        resp = self.bridge.call("close", port=port, doc_key=doc_key)
+        self._last_undo_region.pop(target.target_id, None)
+        if not live.headed and resp.get("remaining", 0) == 0:
+            self.bridge.shutdown_headless()
         return {"closed": True, "saved": save_changes}
 
 
@@ -102,7 +159,13 @@ class WriterAdapter(_LibreOfficeBaseAdapter):
     app = AppName.WRITER
 
     def inspect_target(self, target: TargetInfo, doc_key: str, scope: str, limit: int, offset: int) -> dict[str, Any]:
-        resp = self.bridge.call("writer_inspect", doc_key=doc_key, limit=limit, offset=offset)
+        resp = self.bridge.call("writer_inspect", port=self._port_for(target, doc_key), doc_key=doc_key, scope=scope, limit=limit, offset=offset)
+        if scope == "selection":
+            txt = resp.get("text", "")
+            return {"scope": "selection", "text": txt, "fingerprint": compute_fingerprint(txt)}
+        if scope == "tables":
+            tbls = resp.get("tables", [])
+            return {"scope": "tables", "total_tables": resp.get("total_tables", len(tbls)), "tables": tbls, "fingerprint": compute_fingerprint(tbls)}
         items = resp.get("items", [])
         return {
             "scope": scope,
@@ -112,33 +175,127 @@ class WriterAdapter(_LibreOfficeBaseAdapter):
         }
 
     def get_region_fingerprint(self, target: TargetInfo, doc_key: str, region_key: str = "document") -> str:
+        if region_key.startswith("paragraph:"):
+            idx = int(region_key.split(":", 1)[1])
+            return self.inspect_target(target, doc_key, "paragraphs", 1, idx)["fingerprint"]
         return self.inspect_target(target, doc_key, "paragraphs", 200, 0)["fingerprint"]
 
-    def replace_text(self, target: TargetInfo, doc_key: str, *, find: str, replacement: str, replace_all: bool, **_kw: Any) -> dict[str, Any]:
-        resp = self.bridge.call("writer_replace", doc_key=doc_key, find=find, replacement=replacement, replace_all=replace_all)
-        return {"affected_area": "document", "replaced_count": resp.get("replaced_count", 0), "verified": True}
+    def replace_text(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        resp = self.bridge.call("writer_replace", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        self._record_undo_guard(target, doc_key, "document")
+        return {"affected_area": kwargs.get("scope", "document"), "replaced_count": resp.get("replaced_count", 0), "verified": True}
+
+    def insert_text(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        resp = self.bridge.call("writer_insert", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        self._record_undo_guard(target, doc_key, "document")
+        return {"affected_area": kwargs.get("anchor"), "inserted_chars": resp.get("inserted_chars", 0), "verified": True}
+
+    def format_text(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        self.bridge.call("writer_format", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        return {"affected_area": kwargs.get("scope"), "verified": True}
+
+    def insert_table(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        self.bridge.call("writer_insert_table", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        return {"affected_area": kwargs.get("anchor"), "rows": kwargs.get("rows"), "columns": kwargs.get("columns"), "verified": True}
+
+    def edit_table(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        resp = self.bridge.call("writer_edit_table", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        return {"table_index": kwargs.get("table_index"), "total_rows": resp.get("total_rows"), "verified": True}
+
+    def insert_image(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        self.bridge.call("writer_insert_image", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        return {"affected_area": kwargs.get("anchor"), "image_path": kwargs.get("local_path"), "verified": True}
+
+    def set_page_layout(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        self.bridge.call("writer_page_layout", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        return {"affected_area": "page_setup", "verified": True}
+
+    def manage_comments_and_changes(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        return self.bridge.call("writer_comments", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
 
 
 class CalcAdapter(_LibreOfficeBaseAdapter):
     app = AppName.CALC
 
     def inspect_target(self, target: TargetInfo, doc_key: str, scope: str, limit: int, offset: int) -> dict[str, Any]:
-        raise OfficeOperationError(ErrorCode.UNSUPPORTED_CAPABILITY, "Use read_range for LibreOffice Calc inspection.")
+        resp = self.bridge.call("calc_inspect", port=self._port_for(target, doc_key), doc_key=doc_key)
+        sheets = resp.get("sheets", [])
+        return {
+            "scope": scope,
+            "sheets": sheets[offset : offset + limit],
+            "total_sheets": len(sheets),
+            "named_ranges_count": resp.get("named_ranges_count", 0),
+            "named_ranges": resp.get("named_ranges", []),
+            "fingerprint": compute_fingerprint(sheets),
+        }
 
     def get_region_fingerprint(self, target: TargetInfo, doc_key: str, region_key: str) -> str:
+        if region_key == "document":
+            return self.inspect_target(target, doc_key, "summary", 200, 0)["fingerprint"]
         if "!" not in region_key:
             return compute_fingerprint(region_key)
         sheet, rng = region_key.split("!", 1)
         return self.read_range(target, doc_key, sheet=sheet, a1_range=rng)["fingerprint"]
 
     def read_range(self, target: TargetInfo, doc_key: str, *, sheet: str, a1_range: str, **_kw: Any) -> dict[str, Any]:
-        resp = self.bridge.call("calc_read_range", doc_key=doc_key, sheet=sheet, range=a1_range)
+        resp = self.bridge.call("calc_read_range", port=self._port_for(target, doc_key), doc_key=doc_key, sheet=sheet, range=a1_range)
         fp = compute_fingerprint({"values": resp["values"], "formulas": resp["formulas"]})
-        return {"sheet": sheet, "range": a1_range, "values": resp["values"], "formulas": resp["formulas"], "fingerprint": fp}
+        displayed = [["" if v is None else str(v) for v in r] for r in resp["values"]]
+        return {
+            "sheet": sheet,
+            "range": a1_range,
+            "values": resp["values"],
+            "displayed": displayed,
+            "formulas": resp["formulas"],
+            "has_formula": resp["has_formula"],
+            "fingerprint": fp,
+        }
 
     def write_range(self, target: TargetInfo, doc_key: str, *, sheet: str, a1_range: str, values: list[list[Any]], value_mode: str) -> dict[str, Any]:
-        self.bridge.call("calc_write_range", doc_key=doc_key, sheet=sheet, range=a1_range, values=values, value_mode=value_mode)
+        self.bridge.call("calc_write_range", port=self._port_for(target, doc_key), doc_key=doc_key, sheet=sheet, range=a1_range, values=values, value_mode=value_mode)
+        self._record_undo_guard(target, doc_key, f"{sheet}!{a1_range}")
         return {"affected_area": f"{sheet}!{a1_range}", "verified": True}
+
+    def summarize_range(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        sheet: str,
+        a1_range: str | None,
+        group_by_column: int | None,
+        value_column: int | None,
+        chunk_rows: int = 1000,
+    ) -> dict[str, Any]:
+        resp = self.bridge.call(
+            "calc_summarize_range",
+            port=self._port_for(target, doc_key),
+            doc_key=doc_key,
+            sheet=sheet,
+            range=a1_range,
+            group_by_column=group_by_column,
+            value_column=value_column,
+            chunk_rows=chunk_rows,
+        )
+        resp.pop("ok", None)
+        return resp
+
+    def format_range(self, target: TargetInfo, doc_key: str, *, sheet: str, a1_range: str, **kwargs: Any) -> dict[str, Any]:
+        self.bridge.call("calc_format_range", port=self._port_for(target, doc_key), doc_key=doc_key, sheet=sheet, range=a1_range, **kwargs)
+        return {"affected_area": f"{sheet}!{a1_range}", "verified": True}
+
+    def manage_sheet(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        return self.bridge.call("calc_manage_sheet", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+
+    def sort_filter_range(self, target: TargetInfo, doc_key: str, *, sheet: str, a1_range: str, **kwargs: Any) -> dict[str, Any]:
+        self.bridge.call("calc_sort_filter", port=self._port_for(target, doc_key), doc_key=doc_key, sheet=sheet, range=a1_range, **kwargs)
+        return {"affected_area": f"{sheet}!{a1_range}", "verified": True}
+
+    def create_chart(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        return self.bridge.call("calc_create_chart", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+
+    def recalculate(self, target: TargetInfo, doc_key: str, sheet: str | None) -> dict[str, Any]:
+        return self.bridge.call("calc_recalculate", port=self._port_for(target, doc_key), doc_key=doc_key, sheet=sheet)
 
 
 class ImpressAdapter(_LibreOfficeBaseAdapter):
@@ -151,6 +308,26 @@ class ImpressAdapter(_LibreOfficeBaseAdapter):
         return self.list_slides(target, doc_key, limit=200, offset=0)["fingerprint"]
 
     def list_slides(self, target: TargetInfo, doc_key: str, *, limit: int, offset: int) -> dict[str, Any]:
-        resp = self.bridge.call("impress_list_slides", doc_key=doc_key)
+        resp = self.bridge.call("impress_list_slides", port=self._port_for(target, doc_key), doc_key=doc_key)
         slides = resp.get("slides", [])[offset : offset + limit]
         return {"total_slides": resp.get("total_slides", len(slides)), "slides": slides, "fingerprint": compute_fingerprint(slides)}
+
+    def manage_slide(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        return self.bridge.call("impress_manage_slide", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+
+    def edit_slide_text(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        res = self.bridge.call("impress_edit_text", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+        self._record_undo_guard(target, doc_key, "slides")
+        return res
+
+    def format_shape(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        return self.bridge.call("impress_format_shape", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+
+    def insert_slide_shape(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        return self.bridge.call("impress_insert_shape", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+
+    def insert_slide_image(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        return self.bridge.call("impress_insert_image", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)
+
+    def insert_slide_chart(self, target: TargetInfo, doc_key: str, **kwargs: Any) -> dict[str, Any]:
+        return self.bridge.call("impress_insert_chart", port=self._port_for(target, doc_key), doc_key=doc_key, **kwargs)

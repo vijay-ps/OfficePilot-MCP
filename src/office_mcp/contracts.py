@@ -58,6 +58,7 @@ class TargetInfo(BaseModel):
     protected_view: bool = False
     modified: bool = False
     active: bool = False
+    headed: bool = True
 
 
 class ErrorDetail(BaseModel):
@@ -163,6 +164,14 @@ class OpenVisibleInput(StrictInput):
     suite: Suite
     app: AppName
     path: str | None = Field(default=None, description="Optional local file path inside permitted folders")
+    headed: bool = Field(default=True, description="True for visible desktop window; false for headless background processing")
+
+
+class OpenDocumentInput(StrictInput):
+    suite: Suite
+    app: AppName
+    path: str | None = Field(default=None, description="Optional local file path inside permitted folders")
+    headed: bool = Field(default=False, description="Defaults to false (headless); set true only when visible desktop UI is intended")
 
 
 class InspectTargetInput(StrictInput):
@@ -319,6 +328,63 @@ class CreateChartInput(StrictInput):
 class RecalculateInput(StrictInput):
     target_id: str = Field(..., min_length=1)
     sheet: str | None = None
+
+
+class SummarizeRangeInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    sheet: str = Field(..., min_length=1)
+    range: str | None = Field(default=None, description="Optional A1 range; defaults to sheet UsedRange")
+    group_by_column: int | None = Field(default=None, ge=1, description="1-based column in range to group by")
+    value_column: int | None = Field(default=None, ge=1, description="1-based numeric column to aggregate")
+    chunk_rows: int = Field(default=2000, ge=100, le=4000)
+
+
+class ManageCommentsInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    operation: Literal["list", "add", "toggle_track_changes"]
+    text: str | None = None
+    paragraph_index: int | None = Field(default=None, ge=0)
+    sheet: str | None = None
+    cell: str | None = None
+    track_changes_enabled: bool | None = None
+
+
+class ConditionalFormatInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    sheet: str = Field(..., min_length=1)
+    range: str = Field(..., min_length=1)
+    rule_type: Literal["greater_than", "less_than", "between", "color_scale", "data_bar"] = "greater_than"
+    value1: str | None = None
+    value2: str | None = None
+    fill_hex: str | None = Field(default="#FCE4D6", pattern=r"^#?[0-9A-Fa-f]{6}$")
+    font_color_hex: str | None = Field(default=None, pattern=r"^#?[0-9A-Fa-f]{6}$")
+
+
+class CreatePivotTableInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    source_sheet: str = Field(..., min_length=1)
+    source_range: str = Field(..., min_length=1)
+    dest_sheet: str = Field(..., min_length=1)
+    dest_cell: str = Field(default="A3")
+    row_fields: list[str] = Field(..., min_length=1)
+    data_field: str = Field(..., min_length=1)
+    agg_func: Literal["sum", "count", "average"] = "sum"
+    table_name: str = Field(default="OfficeMCPPivot")
+
+
+class SlideEffectsInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    slide_id: int
+    transition: Literal["none", "fade", "push", "wipe"] | None = None
+    duration_sec: float = Field(default=0.75, gt=0.05, le=10.0)
+    shape_id: int | None = None
+    entrance_animation: Literal["appear", "fade", "fly_in"] | None = None
+
+
+class AuditSlideVisualsInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    slide_id: int | None = None
+    output_dir: str = Field(..., min_length=1, description="Permitted local folder to store rendered PNG inspection images")
 
 
 class ListSlidesInput(StrictInput):

@@ -44,12 +44,16 @@ class ExcelAdapter:
 
     def __init__(self) -> None:
         self._exec = STACOMExecutor("excel")
+        self._headless_apps: dict[int, Any] = {}
+        self._undo_stack: dict[str, list[dict[str, Any]]] = {}
 
     def is_installed(self) -> bool:
         return is_mso_app_installed("excel.exe")
 
-    def _instances(self) -> list[tuple[int, int, bool, Any]]:
-        return get_app_instances_from_windows("excel", ("EXCEL7", "XLDESK"), "Excel.Application")
+    def _instances(self) -> list[tuple[int | None, int, bool, Any]]:
+        visible = list(get_app_instances_from_windows("excel", ("EXCEL7", "XLDESK"), "Excel.Application"))
+        headless = [(None, hid, False, app_obj) for hid, app_obj in self._headless_apps.items()]
+        return visible + headless
 
     def _doc_key(self, pid: int, wb: Any) -> str:
         full = ""
@@ -59,8 +63,8 @@ class ExcelAdapter:
             full = ""
         return f"excel:{pid}:{full or wb.Name}"
 
-    def _resolve_wb(self, target: TargetInfo, doc_key: str) -> tuple[Any, Any]:
-        for hwnd, pid, _fg, app_obj in self._instances():
+    def _resolve_wb(self, target: TargetInfo, doc_key: str, *, allow_protected_read: bool = False) -> tuple[Any, Any]:
+        for _hwnd, pid, _fg, app_obj in self._instances():
             if target.process_id is not None and pid != target.process_id:
                 continue
             for wb in app_obj.Workbooks:
@@ -68,14 +72,20 @@ class ExcelAdapter:
                     return app_obj, wb
             for pvw in app_obj.ProtectedViewWindows:
                 if f"excel-pv:{pid}:{pvw.SourceName}" == doc_key:
+                    if allow_protected_read:
+                        try:
+                            return app_obj, pvw.Workbook
+                        except Exception:
+                            pass
                     raise OfficeOperationError(
                         ErrorCode.PROTECTED_VIEW,
                         f"'{target.title}' is open in Protected View.",
                         target=target,
+                        recovery_hint="Inspect read-only or save a user-approved editable copy via Excel UI before editing.",
                     )
         raise OfficeOperationError(ErrorCode.STALE_TARGET, f"Excel workbook '{target.title}' is no longer open.", target=target)
 
-    def _build_info(self, hwnd: int, pid: int, is_fg: bool, app_obj: Any, wb: Any) -> dict[str, Any]:
+    def _build_info(self, hwnd: int | None, pid: int, is_fg: bool, app_obj: Any, wb: Any, *, headed: bool = True) -> dict[str, Any]:
         full = ""
         try:
             full = str(wb.FullName or "")
@@ -84,7 +94,7 @@ class ExcelAdapter:
         path = full if (full and Path(full).drive) else None
         active = False
         try:
-            active = is_fg and (app_obj.ActiveWorkbook.FullName == wb.FullName)
+            active = headed and is_fg and (app_obj.ActiveWorkbook.FullName == wb.FullName)
         except Exception:
             active = False
         return {
@@ -99,16 +109,18 @@ class ExcelAdapter:
             "protected_view": False,
             "modified": not bool(wb.Saved),
             "active": active,
+            "headed": headed,
         }
 
     def discover_targets(self) -> list[tuple[dict[str, Any], str]]:
         def _run() -> list[tuple[dict[str, Any], str]]:
             out: list[tuple[dict[str, Any], str]] = []
             for hwnd, pid, is_fg, app_obj in self._instances():
+                headed = pid > 0
                 try:
                     for wb in app_obj.Workbooks:
-                        wb_hwnd = int(app_obj.Hwnd) if hasattr(app_obj, "Hwnd") else hwnd
-                        out.append((self._build_info(wb_hwnd, pid, is_fg, app_obj, wb), self._doc_key(pid, wb)))
+                        wb_hwnd = (int(app_obj.Hwnd) if hasattr(app_obj, "Hwnd") else hwnd) if headed else None
+                        out.append((self._build_info(wb_hwnd, pid, is_fg, app_obj, wb, headed=headed), self._doc_key(pid, wb)))
                 except Exception:
                     pass
                 try:
@@ -133,14 +145,35 @@ class ExcelAdapter:
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
-    def open_visible(self, path: str | None) -> tuple[dict[str, Any], str]:
+    def open_visible(self, path: str | None, *, headed: bool = True) -> tuple[dict[str, Any], str]:
         if not self.is_installed():
             raise OfficeOperationError(ErrorCode.APP_NOT_INSTALLED, "Microsoft Excel is not installed.")
 
         def _run() -> tuple[dict[str, Any], str]:
-            instances = self._instances()
-            if instances:
-                hwnd, pid, _fg, app_obj = instances[0]
+            if not headed:
+                hid = -1
+                app_obj = self._headless_apps.get(hid)
+                if app_obj is None:
+                    app_obj = win32com.client.DispatchEx("Excel.Application")
+                    app_obj.Visible = False
+                    app_obj.DisplayAlerts = False
+                    self._headless_apps[hid] = app_obj
+                if path:
+                    resolved = str(Path(path).resolve())
+                    for wb in app_obj.Workbooks:
+                        try:
+                            if str(Path(wb.FullName).resolve()).lower() == resolved.lower():
+                                return self._build_info(None, hid, False, app_obj, wb, headed=False), self._doc_key(hid, wb)
+                        except Exception:
+                            continue
+                    wb = app_obj.Workbooks.Open(resolved)
+                else:
+                    wb = app_obj.Workbooks.Add()
+                return self._build_info(None, hid, False, app_obj, wb, headed=False), self._doc_key(hid, wb)
+
+            visible_instances = [i for i in self._instances() if i[1] > 0]
+            if visible_instances:
+                hwnd, pid, _fg, app_obj = visible_instances[0]
             else:
                 app_obj = win32com.client.DispatchEx("Excel.Application")
                 app_obj.Visible = True
@@ -153,7 +186,7 @@ class ExcelAdapter:
                     try:
                         if str(Path(wb.FullName).resolve()).lower() == resolved.lower():
                             wb.Activate()
-                            return self._build_info(int(app_obj.Hwnd), pid, True, app_obj, wb), self._doc_key(pid, wb)
+                            return self._build_info(int(app_obj.Hwnd), pid, True, app_obj, wb, headed=True), self._doc_key(pid, wb)
                     except Exception:
                         continue
                 wb = app_obj.Workbooks.Open(resolved)
@@ -163,16 +196,19 @@ class ExcelAdapter:
             wb_hwnd = int(app_obj.Hwnd)
             if not pid and wb_hwnd:
                 pid = win32process.GetWindowThreadProcessId(wb_hwnd)[1]
-            return self._build_info(wb_hwnd, pid, True, app_obj, wb), self._doc_key(pid, wb)
+            return self._build_info(wb_hwnd, pid, True, app_obj, wb, headed=True), self._doc_key(pid, wb)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
     def validate_target(self, target: TargetInfo, doc_key: str) -> TargetInfo:
         def _run() -> TargetInfo:
+            if doc_key.startswith("excel-pv:"):
+                return target
             app_obj, wb = self._resolve_wb(target, doc_key)
-            hwnd = int(app_obj.Hwnd) if hasattr(app_obj, "Hwnd") else (target.hwnd or 0)
-            pid = target.process_id or (win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else 0)
-            return TargetInfo(target_id=target.target_id, **self._build_info(hwnd, pid, target.active, app_obj, wb))
+            headed = target.headed and (target.process_id is None or target.process_id > 0)
+            hwnd = (int(app_obj.Hwnd) if hasattr(app_obj, "Hwnd") else (target.hwnd or 0)) if headed else None
+            pid = target.process_id if target.process_id is not None else (win32process.GetWindowThreadProcessId(hwnd)[1] if hwnd else 0)
+            return TargetInfo(target_id=target.target_id, **self._build_info(hwnd, pid, target.active, app_obj, wb, headed=headed))
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
@@ -210,7 +246,7 @@ class ExcelAdapter:
 
     def inspect_target(self, target: TargetInfo, doc_key: str, scope: str, limit: int, offset: int) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
-            app_obj, wb = self._resolve_wb(target, doc_key)
+            app_obj, wb = self._resolve_wb(target, doc_key, allow_protected_read=True)
             sheets = [{"index": i, "name": str(ws.Name)} for i, ws in enumerate(wb.Worksheets)]
             names = [{"name": str(n.Name), "refers_to": str(n.RefersTo)} for n in wb.Names]
             sel_addr = ""
@@ -249,7 +285,7 @@ class ExcelAdapter:
             return [[raw]]
 
         def _run() -> dict[str, Any]:
-            _app, wb = self._resolve_wb(target, doc_key)
+            _app, wb = self._resolve_wb(target, doc_key, allow_protected_read=True)
             ws = self._get_sheet(wb, sheet)
             rng = self._get_range(ws, a1_range)
             rows = int(rng.Rows.Count)
@@ -334,6 +370,15 @@ class ExcelAdapter:
                     f"Matrix shape {len(values)}x{len(values[0]) if values else 0} does not match range {exp_rows}x{exp_cols}.",
                     target=target,
                 )
+            prev_cells: list[list[tuple[Any, str]]] = []
+            if exp_rows * exp_cols <= 500:
+                for r_idx in range(1, exp_rows + 1):
+                    row_snap: list[tuple[Any, str]] = []
+                    for c_idx in range(1, exp_cols + 1):
+                        c_obj = rng.Cells(r_idx, c_idx)
+                        row_snap.append((c_obj.Formula if bool(c_obj.HasFormula) else c_obj.Value, str(c_obj.NumberFormat)))
+                    prev_cells.append(row_snap)
+
             for r_idx, row in enumerate(values, start=1):
                 for c_idx, val in enumerate(row, start=1):
                     cell = rng.Cells(r_idx, c_idx)
@@ -352,8 +397,20 @@ class ExcelAdapter:
                         if isinstance(val, str) and val.startswith(("=", "@")):
                             cell.NumberFormat = "@"
                         cell.Value = val
+            addr_clean = str(rng.Address).replace("$", "")
+            if prev_cells:
+                after_vals = [[rng.Cells(r, c).Value for c in range(1, exp_cols + 1)] for r in range(1, exp_rows + 1)]
+                after_forms = [[str(rng.Cells(r, c).Formula or "") for c in range(1, exp_cols + 1)] for r in range(1, exp_rows + 1)]
+                self._undo_stack.setdefault(target.target_id, []).append(
+                    {
+                        "sheet": sheet,
+                        "range": addr_clean,
+                        "prev_cells": prev_cells,
+                        "after_fp": compute_fingerprint({"values": after_vals, "formulas": after_forms}),
+                    }
+                )
             return {
-                "affected_area": f"{sheet}!{str(rng.Address).replace('$', '')}",
+                "affected_area": f"{sheet}!{addr_clean}",
                 "cells_written": exp_rows * exp_cols,
                 "value_mode": value_mode,
                 "verified": True,
@@ -536,7 +593,7 @@ class ExcelAdapter:
         def _run() -> TargetInfo:
             app_obj, wb = self._resolve_wb(target, doc_key)
             wb.Save()
-            return TargetInfo(target_id=target.target_id, **self._build_info(target.hwnd or 0, target.process_id or 0, target.active, app_obj, wb))
+            return TargetInfo(target_id=target.target_id, **self._build_info(target.hwnd, target.process_id or 0, target.active, app_obj, wb, headed=target.headed))
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
@@ -551,8 +608,8 @@ class ExcelAdapter:
                 wb.SaveAs(Filename=destination)
             finally:
                 app_obj.DisplayAlerts = prev
-            pid = target.process_id or 0
-            info = TargetInfo(target_id=target.target_id, **self._build_info(target.hwnd or 0, pid, target.active, app_obj, wb))
+            pid = target.process_id if target.process_id is not None else 0
+            info = TargetInfo(target_id=target.target_id, **self._build_info(target.hwnd, pid, target.active, app_obj, wb, headed=target.headed))
             return info, self._doc_key(pid, wb)
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
@@ -569,16 +626,219 @@ class ExcelAdapter:
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
     def undo_last(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
-        raise OfficeOperationError(
-            ErrorCode.UNDO_UNAVAILABLE,
-            "Excel COM mutations clear the Excel undo stack; undo_last is unavailable.",
-            target=target,
-            recovery_hint="Use recover_task with inverse operations recorded in task history.",
-        )
+        ensure_window_ready_for_mutation(target)
+        stack = self._undo_stack.get(target.target_id, [])
+        if not stack:
+            raise OfficeOperationError(
+                ErrorCode.UNDO_UNAVAILABLE,
+                "No recorded server snapshot is available to undo safely for this workbook.",
+                target=target,
+                recovery_hint="Make a server write first or recover via recover_task.",
+            )
+        snap = stack[-1]
+        cur = self.read_range(target, doc_key, sheet=snap["sheet"], a1_range=snap["range"], include_formulas=True, include_formats=False)
+        if cur["fingerprint"] != snap["after_fp"]:
+            raise OfficeOperationError(
+                ErrorCode.UNDO_UNAVAILABLE,
+                f"Range '{snap['sheet']}!{snap['range']}' was manually modified after the last server edit; refusing to overwrite manual edits.",
+                target=target,
+            )
+
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key)
+            ws = self._get_sheet(wb, snap["sheet"])
+            rng = self._get_range(ws, snap["range"])
+            for r_idx, row in enumerate(snap["prev_cells"], start=1):
+                for c_idx, (prev_val, prev_fmt) in enumerate(row, start=1):
+                    cell = rng.Cells(r_idx, c_idx)
+                    cell.NumberFormat = prev_fmt
+                    if isinstance(prev_val, str) and prev_val.startswith("="):
+                        cell.Formula = prev_val
+                    else:
+                        cell.Value = prev_val
+            stack.pop()
+            return {"undone": True, "restored_area": f"{snap['sheet']}!{snap['range']}"}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def summarize_range(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        sheet: str,
+        a1_range: str | None = None,
+        group_by_column: int | None = None,
+        value_column: int | None = None,
+        chunk_rows: int = 2000,
+    ) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key, allow_protected_read=True)
+            ws = self._get_sheet(wb, sheet)
+            target_rng = ws.Range(a1_range) if a1_range else ws.UsedRange
+            start_row = int(target_rng.Row)
+            total_rows = int(target_rng.Rows.Count)
+            start_col = int(target_rng.Column)
+            total_cols = int(target_rng.Columns.Count)
+            end_row = start_row + total_rows - 1
+            end_col = start_col + total_cols - 1
+
+            total_sum = 0.0
+            numeric_count = 0
+            min_val: float | None = None
+            max_val: float | None = None
+            grouped: dict[str, float] = {}
+
+            for r0 in range(start_row, end_row + 1, chunk_rows):
+                r1 = min(end_row, r0 + chunk_rows - 1)
+                sub = ws.Range(ws.Cells(r0, start_col), ws.Cells(r1, end_col))
+                raw = sub.Value
+                rows_2d = [[raw]] if (r0 == r1 and total_cols == 1) else ([list(r) if isinstance(r, tuple) else [r] for r in raw] if isinstance(raw, tuple) else [[raw]])
+                for idx, row in enumerate(rows_2d):
+                    if r0 == start_row and idx == 0 and any(isinstance(v, str) for v in row):
+                        continue
+                    if value_column is not None and (value_column - 1) < len(row):
+                        v = row[value_column - 1]
+                        if isinstance(v, (int, float)) and not isinstance(v, bool):
+                            fv = float(v)
+                            total_sum += fv
+                            numeric_count += 1
+                            min_val = fv if min_val is None else min(min_val, fv)
+                            max_val = fv if max_val is None else max(max_val, fv)
+                            if group_by_column is not None and (group_by_column - 1) < len(row):
+                                g_key = str(row[group_by_column - 1] or "")
+                                grouped[g_key] = grouped.get(g_key, 0.0) + fv
+
+            return {
+                "sheet": sheet,
+                "range": str(target_rng.Address).replace("$", ""),
+                "total_rows": total_rows,
+                "total_columns": total_cols,
+                "numeric_count": numeric_count,
+                "sum": total_sum,
+                "min": min_val,
+                "max": max_val,
+                "grouped_totals": grouped if group_by_column is not None else None,
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run), timeout_s=60.0)
+
+    def manage_comments_and_changes(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        operation: str,
+        text: str | None = None,
+        sheet: str | None = None,
+        cell: str | None = None,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        if operation == "toggle_track_changes":
+            raise OfficeOperationError(ErrorCode.UNSUPPORTED_CAPABILITY, "Excel COM does not support Word-style TrackRevisions.", target=target)
+        if operation != "list":
+            ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key, allow_protected_read=(operation == "list"))
+            ws = self._get_sheet(wb, sheet or str(wb.Worksheets(1).Name))
+            if operation == "list":
+                out = []
+                for c in ws.Comments:
+                    out.append({"cell": str(c.Parent.Address).replace("$", ""), "author": str(c.Author or ""), "text": str(c.Text() or "")})
+                return {"sheet": str(ws.Name), "comments": out}
+            if operation == "add":
+                if not cell or not text:
+                    raise OfficeOperationError(ErrorCode.INVALID_RANGE, "Both cell and text are required to add an Excel comment.")
+                target_cell = self._get_range(ws, cell)
+                try:
+                    target_cell.ClearComments()
+                except Exception:
+                    pass
+                target_cell.AddComment(text)
+                return {"sheet": str(ws.Name), "cell": cell, "verified": True}
+            raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"Unsupported comment operation '{operation}'.")
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def add_conditional_formatting(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        sheet: str,
+        a1_range: str,
+        rule_type: str,
+        value1: str | None,
+        value2: str | None,
+        fill_hex: str | None,
+        font_color_hex: str | None,
+    ) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key)
+            ws = self._get_sheet(wb, sheet)
+            rng = self._get_range(ws, a1_range)
+            if rule_type == "color_scale":
+                rng.FormatConditions.AddColorScale(ColorScaleType=3)
+            elif rule_type == "data_bar":
+                rng.FormatConditions.AddDatabar()
+            else:
+                op_map = {"greater_than": 5, "less_than": 6, "between": 1}
+                if value1 is None:
+                    raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"value1 is required for rule_type='{rule_type}'.")
+                if rule_type == "between":
+                    if value2 is None:
+                        raise OfficeOperationError(ErrorCode.INVALID_RANGE, "value2 is required for rule_type='between'.")
+                    fc = rng.FormatConditions.Add(Type=1, Operator=1, Formula1=str(value1), Formula2=str(value2))
+                else:
+                    fc = rng.FormatConditions.Add(Type=1, Operator=op_map[rule_type], Formula1=str(value1))
+                if fill_hex:
+                    fc.Interior.Color = hex_to_bgr_int(fill_hex)
+                if font_color_hex:
+                    fc.Font.Color = hex_to_bgr_int(font_color_hex)
+            return {"sheet": sheet, "range": str(rng.Address).replace("$", ""), "rule_type": rule_type, "verified": True}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def create_pivot_table(
+        self,
+        target: TargetInfo,
+        doc_key: str,
+        *,
+        source_sheet: str,
+        source_range: str,
+        dest_sheet: str,
+        dest_cell: str,
+        row_fields: list[str],
+        data_field: str,
+        agg_func: str,
+        table_name: str,
+    ) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+        agg_map = {"sum": -4157, "count": -4112, "average": -4106}
+
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key)
+            src_ws = self._get_sheet(wb, source_sheet)
+            dst_ws = self._get_sheet(wb, dest_sheet)
+            src_rng = src_ws.Range(source_range)
+            dst_rng = dst_ws.Range(dest_cell)
+            cache = wb.PivotCaches().Create(SourceType=1, SourceData=src_rng)
+            pt = cache.CreatePivotTable(TableDestination=dst_rng, TableName=table_name)
+            for rf in row_fields:
+                pf = pt.PivotFields(rf)
+                pf.Orientation = 1
+            df = pt.AddDataField(pt.PivotFields(data_field), f"{agg_func.title()} of {data_field}", agg_map[agg_func])
+            _ = df.Name
+            return {"table_name": str(pt.Name), "dest": f"{dest_sheet}!{dest_cell}", "verified": True}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
 
     def close_target(self, target: TargetInfo, doc_key: str, save_changes: bool, discard_unsaved: bool) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
-            _app, wb = self._resolve_wb(target, doc_key)
+            app_obj, wb = self._resolve_wb(target, doc_key)
             dirty = not bool(wb.Saved)
             if dirty and not save_changes and not discard_unsaved:
                 raise OfficeOperationError(
@@ -587,6 +847,11 @@ class ExcelAdapter:
                     target=target,
                 )
             wb.Close(SaveChanges=save_changes)
+            if target.process_id is not None and target.process_id < 0 and int(app_obj.Workbooks.Count) == 0:
+                try:
+                    app_obj.Quit()
+                finally:
+                    self._headless_apps.pop(target.process_id, None)
             return {"closed": True, "saved": save_changes}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
