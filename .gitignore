@@ -1,0 +1,76 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments & uv
+.venv/
+venv/
+ENV/
+env/
+.uv/
+
+# Testing, coverage & type checking
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.ruff_cache/
+.pyright/
+.dmypy.json
+dmypy.json
+pytestdebug.log
+
+# Runtime logs & temp files
+logs/
+*.log
+*.jsonl
+tmp/
+temp/
+*.tmp
+*.temp
+*.bak
+*.orig
+*.swp
+*.swo
+~$*
+.~lock.*
+
+# Environment secrets & local configs
+.env
+.env.*
+!.env.example
+mcp_config.local.json
+
+# IDEs & OS metadata
+.vscode/
+.idea/
+*.code-workspace
+*.suo
+*.user
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini

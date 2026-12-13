@@ -1,0 +1,52 @@
+[project]
+name = "office-mcp"
+version = "0.1.0"
+description = "Local Windows MCP server for controlling visible Microsoft Office and LibreOffice desktop documents"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [
+    { name = "PS Vijay" },
+]
+keywords = ["mcp", "microsoft-office", "word", "excel", "powerpoint", "libreoffice", "windows", "com", "uno"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "mcp>=2.0.0",
+    "pydantic>=2.10.0",
+    "pywin32>=308; sys_platform == 'win32'",
+    "pywinauto>=0.6.8; sys_platform == 'win32'",
+]
+
+[project.urls]
+Homepage = "https://github.com/vijay-ps/Office-Suite-MCP"
+Repository = "https://github.com/vijay-ps/Office-Suite-MCP"
+Issues = "https://github.com/vijay-ps/Office-Suite-MCP/issues"
+
+[project.scripts]
+office-mcp = "office_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/office_mcp"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+pythonpath = ["src"]

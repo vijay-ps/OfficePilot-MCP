@@ -1,0 +1,1044 @@
+"""Local stdio MCP server for Live Office MCP."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+from office_mcp import __version__
+
+from mcp.server.mcpserver import MCPServer
+
+from office_mcp.adapters.lo_adapters import CalcAdapter, ImpressAdapter, WriterAdapter
+from office_mcp.adapters.mso_excel import ExcelAdapter
+from office_mcp.adapters.mso_powerpoint import PowerPointAdapter
+from office_mcp.adapters.mso_word import WordAdapter
+from office_mcp.capabilities import get_app_capabilities
+from office_mcp.contracts import (
+    AppName,
+    ChangeSetIdInput,
+    CheckCompatibilityInput,
+    CloseTargetInput,
+    CreateChartInput,
+    EditSlideTextInput,
+    EditTableInput,
+    ErrorCode,
+    FormatRangeInput,
+    FormatShapeInput,
+    FormatTextInput,
+    InsertImageInput,
+    InsertSlideChartInput,
+    InsertSlideImageInput,
+    InsertSlideShapeInput,
+    InsertTableInput,
+    InsertTextInput,
+    InspectTargetInput,
+    ListSlidesInput,
+    ListTargetsInput,
+    ListTaskHistoryInput,
+    ManageSheetInput,
+    ManageSlideInput,
+    OfficeOperationError,
+    OpenVisibleInput,
+    PrepareChangesInput,
+    ReadRangeInput,
+    RecalculateInput,
+    RecoverTaskInput,
+    ReplaceTextInput,
+    RunWorkflowPlanInput,
+    SavePathInput,
+    SetPageLayoutInput,
+    SortFilterRangeInput,
+    Suite,
+    TargetInfo,
+    TargetOnlyInput,
+    WriteRangeInput,
+    err_response,
+    ok_response,
+)
+from office_mcp.fidelity import evaluate_compatibility
+from office_mcp.preview_manager import PreviewManager
+from office_mcp.safety import AuditLogger, MutationQueueManager, PathPolicy, configure_stderr_logging
+from office_mcp.target_registry import TargetRegistry
+from office_mcp.task_history import TaskHistoryStore
+from office_mcp.workflow_engine import WorkflowEngine
+
+logger = configure_stderr_logging()
+
+
+class OfficeMCPService:
+    """Core service coordinating adapters, targeting, safety, preview, workflows, and history."""
+
+    def __init__(self, path_policy: PathPolicy | None = None) -> None:
+        self.path_policy = path_policy or PathPolicy()
+        self.queues = MutationQueueManager()
+        self.audit = AuditLogger()
+        self.registry = TargetRegistry()
+        self.preview = PreviewManager(self.registry)
+        self.history = TaskHistoryStore()
+        self.workflows = WorkflowEngine(self.registry, self.history)
+        self.adapters: dict[AppName, Any] = {
+            AppName.WORD: WordAdapter(),
+            AppName.EXCEL: ExcelAdapter(),
+            AppName.POWERPOINT: PowerPointAdapter(),
+            AppName.WRITER: WriterAdapter(),
+            AppName.CALC: CalcAdapter(),
+            AppName.IMPRESS: ImpressAdapter(),
+        }
+
+    def _adapter_for(self, app: AppName) -> Any:
+        return self.adapters[app]
+
+    def _resolve_bound(self, target_id: str) -> tuple[Any, TargetInfo, str]:
+        bound = self.registry.get(target_id)
+        adapter = self._adapter_for(bound.info.app)
+        refreshed = adapter.validate_target(bound.info, bound.doc_key)
+        bound.info = refreshed
+        return adapter, refreshed, bound.doc_key
+
+    def _check_fingerprint(self, adapter: Any, target: TargetInfo, doc_key: str, region_key: str, expected: str | None) -> None:
+        if expected is None:
+            return
+        actual = adapter.get_region_fingerprint(target, doc_key, region_key)
+        if actual != expected:
+            raise OfficeOperationError(
+                ErrorCode.TARGET_CHANGED,
+                f"Region '{region_key}' in '{target.title}' changed since last inspection.",
+                target=target,
+                recovery_hint="Re-inspect the target to obtain a fresh fingerprint before retrying.",
+            )
+
+    def _run_guarded(
+        self,
+        tool_name: str,
+        fn: Any,
+        *,
+        target_id: str | None = None,
+        affected_area: str | None = None,
+    ) -> dict[str, Any]:
+        start = time.monotonic()
+        app_label: str | None = None
+        title_label: str | None = None
+        try:
+            res = fn()
+            t = res.get("target") if isinstance(res, dict) else None
+            if isinstance(t, dict):
+                app_label = t.get("app")
+                title_label = t.get("title")
+            self.audit.record(
+                tool=tool_name,
+                app=app_label,
+                target_title=title_label,
+                affected_area=affected_area or (res.get("data", {}).get("affected_area") if isinstance(res, dict) else None),
+                status="ok" if res.get("ok") else "error",
+                duration_ms=(time.monotonic() - start) * 1000.0,
+            )
+            return res
+        except OfficeOperationError as exc:
+            if exc.target:
+                app_label = exc.target.app.value
+                title_label = exc.target.title
+            self.audit.record(
+                tool=tool_name,
+                app=app_label,
+                target_title=title_label,
+                affected_area=affected_area,
+                status="error",
+                error_code=exc.code.value,
+                duration_ms=(time.monotonic() - start) * 1000.0,
+            )
+            return exc.to_envelope()
+        except Exception as exc:
+            logger.exception("Unhandled error in %s", tool_name)
+            self.audit.record(
+                tool=tool_name,
+                app=app_label,
+                target_title=title_label,
+                affected_area=affected_area,
+                status="error",
+                error_code=ErrorCode.PARTIAL_CHANGE.value,
+                duration_ms=(time.monotonic() - start) * 1000.0,
+            )
+            return err_response(ErrorCode.PARTIAL_CHANGE, f"Unexpected {type(exc).__name__}: {exc}")
+
+    # --- Tool Implementations ---
+
+    def list_targets(self, params: ListTargetsInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            discovered: list[dict[str, Any]] = []
+            warnings: list[str] = []
+            for app_name, adapter in self.adapters.items():
+                if params.app is not None and app_name != params.app:
+                    continue
+                if params.suite is not None and adapter.suite != params.suite:
+                    continue
+                if not adapter.is_installed():
+                    continue
+                try:
+                    for info_dict, doc_key in adapter.discover_targets():
+                        t_info = self.registry.register_or_update(info_dict, doc_key)
+                        discovered.append(t_info.model_dump())
+                except OfficeOperationError as exc:
+                    warnings.append(f"{app_name.value}: {exc.code.value} — {exc.message}")
+            return ok_response(data={"targets": discovered, "count": len(discovered)}, warnings=warnings)
+
+        return self._run_guarded("list_targets", _do)
+
+    def get_capabilities(self, params: TargetOnlyInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            _adapter, target, _key = self._resolve_bound(params.target_id)
+            caps = get_app_capabilities(target.suite, target.app, target.version)
+            return ok_response(target=target, data=caps)
+
+        return self._run_guarded("get_capabilities", _do, target_id=params.target_id)
+
+    def attach_target(self, params: TargetOnlyInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter, target, doc_key = self._resolve_bound(params.target_id)
+            fp = adapter.get_region_fingerprint(target, doc_key, "document")
+            self.registry.set_fingerprint(target.target_id, "document", fp)
+            return ok_response(target=target, data={"attached": True, "fingerprint": fp})
+
+        return self._run_guarded("attach_target", _do, target_id=params.target_id)
+
+    def open_visible(self, params: OpenVisibleInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter = self._adapter_for(params.app)
+            if adapter.suite != params.suite:
+                raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"App '{params.app.value}' does not belong to suite '{params.suite.value}'.")
+            resolved_path: str | None = None
+            if params.path:
+                resolved_path = str(self.path_policy.validate_local_path(params.path, must_exist=True))
+            with self.queues.serialize(f"{params.suite.value}:{params.app.value}"):
+                info_dict, doc_key = adapter.open_visible(resolved_path)
+            t_info = self.registry.register_or_update(info_dict, doc_key)
+            return ok_response(target=t_info, data={"opened": True})
+
+        return self._run_guarded("open_visible", _do)
+
+    def inspect_target(self, params: InspectTargetInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter, target, doc_key = self._resolve_bound(params.target_id)
+            data = adapter.inspect_target(target, doc_key, params.scope, params.limit, params.offset)
+            if "fingerprint" in data:
+                self.registry.set_fingerprint(target.target_id, params.scope, data["fingerprint"])
+            return ok_response(target=target, data=data)
+
+        return self._run_guarded("inspect_target", _do, target_id=params.target_id, affected_area=params.scope)
+
+    def save_target(self, params: TargetOnlyInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter, target, doc_key = self._resolve_bound(params.target_id)
+            with self.queues.serialize(f"{target.suite.value}:{target.app.value}"):
+                updated = adapter.save_target(target, doc_key)
+            self.registry.get(params.target_id).info = updated
+            return ok_response(target=updated, data={"saved": True})
+
+        return self._run_guarded("save_target", _do, target_id=params.target_id)
+
+    def save_as(self, params: SavePathInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            dest = str(self.path_policy.validate_local_path(params.destination, check_overwrite=True, overwrite=params.overwrite))
+            adapter, target, doc_key = self._resolve_bound(params.target_id)
+            with self.queues.serialize(f"{target.suite.value}:{target.app.value}"):
+                updated, new_doc_key = adapter.save_as(target, doc_key, dest)
+            self.registry.update_bound(params.target_id, updated, new_doc_key)
+            return ok_response(target=updated, data={"saved_as": dest})
+
+        return self._run_guarded("save_as", _do, target_id=params.target_id)
+
+    def export_pdf(self, params: SavePathInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            dest = str(self.path_policy.validate_local_path(params.destination, check_overwrite=True, overwrite=params.overwrite))
+            adapter, target, doc_key = self._resolve_bound(params.target_id)
+            with self.queues.serialize(f"{target.suite.value}:{target.app.value}"):
+                data = adapter.export_pdf(target, doc_key, dest)
+            return ok_response(target=target, data=data)
+
+        return self._run_guarded("export_pdf", _do, target_id=params.target_id)
+
+    def undo_last(self, params: TargetOnlyInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter, target, doc_key = self._resolve_bound(params.target_id)
+            with self.queues.serialize(f"{target.suite.value}:{target.app.value}"):
+                data = adapter.undo_last(target, doc_key)
+            return ok_response(target=target, data=data)
+
+        return self._run_guarded("undo_last", _do, target_id=params.target_id)
+
+    def close_target(self, params: CloseTargetInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter, target, doc_key = self._resolve_bound(params.target_id)
+            with self.queues.serialize(f"{target.suite.value}:{target.app.value}"):
+                data = adapter.close_target(target, doc_key, params.save_changes, params.discard_unsaved)
+            self.registry.remove(params.target_id)
+            return ok_response(target=target, data=data)
+
+        return self._run_guarded("close_target", _do, target_id=params.target_id)
+
+    # --- Word / Writer ---
+
+    def _call_app_method(self, tool_name: str, target_id: str, allowed_apps: tuple[AppName, ...], method: str, region_key: str, expected_fp: str | None = None, **kwargs: Any) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter, target, doc_key = self._resolve_bound(target_id)
+            if target.app not in allowed_apps:
+                raise OfficeOperationError(ErrorCode.UNSUPPORTED_CAPABILITY, f"Tool '{tool_name}' is not supported for '{target.app.value}'.", target=target)
+            if not hasattr(adapter, method):
+                raise OfficeOperationError(ErrorCode.UNSUPPORTED_CAPABILITY, f"'{tool_name}' is not implemented for '{target.app.value}'.", target=target)
+            self._check_fingerprint(adapter, target, doc_key, region_key, expected_fp)
+            with self.queues.serialize(f"{target.suite.value}:{target.app.value}"):
+                data = getattr(adapter, method)(target, doc_key, **kwargs)
+            refreshed = adapter.validate_target(target, doc_key)
+            self.registry.get(target_id).info = refreshed
+            return ok_response(target=refreshed, data=data)
+
+        return self._run_guarded(tool_name, _do, target_id=target_id, affected_area=region_key)
+
+    def replace_text(self, p: ReplaceTextInput) -> dict[str, Any]:
+        rk = f"paragraph:{p.paragraph_index}" if p.paragraph_index is not None else p.scope
+        return self._call_app_method(
+            "replace_text",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER),
+            "replace_text",
+            rk,
+            p.expected_fingerprint,
+            find=p.find,
+            replacement=p.replacement,
+            scope=p.scope,
+            paragraph_index=p.paragraph_index,
+            expected_matches=p.expected_matches,
+            replace_all=p.replace_all,
+        )
+
+    def insert_text(self, p: InsertTextInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "insert_text",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER),
+            "insert_text",
+            p.anchor,
+            p.expected_fingerprint,
+            anchor=p.anchor,
+            text=p.text,
+            paragraph_index=p.paragraph_index,
+            heading_text=p.heading_text,
+            style=p.style,
+            list_type=p.list_type,
+            page_break_before=p.page_break_before,
+        )
+
+    def format_text(self, p: FormatTextInput) -> dict[str, Any]:
+        rk = f"paragraph:{p.paragraph_index}" if p.paragraph_index is not None else p.scope
+        return self._call_app_method(
+            "format_text",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER),
+            "format_text",
+            rk,
+            p.expected_fingerprint,
+            scope=p.scope,
+            paragraph_index=p.paragraph_index,
+            match_text=p.match_text,
+            bold=p.bold,
+            italic=p.italic,
+            color_hex=p.color_hex,
+            font_name=p.font_name,
+            font_size=p.font_size,
+            heading_style=p.heading_style,
+        )
+
+    def insert_table(self, p: InsertTableInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "insert_table",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER),
+            "insert_table",
+            p.anchor,
+            p.expected_fingerprint,
+            anchor=p.anchor,
+            paragraph_index=p.paragraph_index,
+            rows=p.rows,
+            columns=p.columns,
+            data=p.data,
+        )
+
+    def edit_table(self, p: EditTableInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "edit_table",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER),
+            "edit_table",
+            f"table:{p.table_index}",
+            None,
+            table_index=p.table_index,
+            operation=p.operation,
+            row_data=p.row_data,
+            repeat_header_row=p.repeat_header_row,
+        )
+
+    def insert_image(self, p: InsertImageInput) -> dict[str, Any]:
+        resolved = str(self.path_policy.validate_local_path(p.local_path, must_exist=True))
+        return self._call_app_method(
+            "insert_image",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER),
+            "insert_image",
+            p.anchor,
+            None,
+            anchor=p.anchor,
+            paragraph_index=p.paragraph_index,
+            local_path=resolved,
+            width_pt=p.width_pt,
+            height_pt=p.height_pt,
+            alt_text=p.alt_text,
+        )
+
+    def set_page_layout(self, p: SetPageLayoutInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "set_page_layout",
+            p.target_id,
+            (AppName.WORD, AppName.WRITER),
+            "set_page_layout",
+            "page_setup",
+            None,
+            orientation=p.orientation,
+            margin_top_pt=p.margin_top_pt,
+            margin_bottom_pt=p.margin_bottom_pt,
+            margin_left_pt=p.margin_left_pt,
+            margin_right_pt=p.margin_right_pt,
+            header_text=p.header_text,
+            footer_text=p.footer_text,
+        )
+
+    # --- Excel / Calc ---
+
+    def read_range(self, p: ReadRangeInput) -> dict[str, Any]:
+        rk = f"{p.sheet}!{p.range}"
+        res = self._call_app_method(
+            "read_range",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "read_range",
+            rk,
+            None,
+            sheet=p.sheet,
+            a1_range=p.range,
+            include_formulas=p.include_formulas,
+            include_formats=p.include_formats,
+        )
+        if res.get("ok") and "fingerprint" in res.get("data", {}):
+            self.registry.set_fingerprint(p.target_id, rk, res["data"]["fingerprint"])
+        return res
+
+    def write_range(self, p: WriteRangeInput) -> dict[str, Any]:
+        rk = f"{p.sheet}!{p.range}"
+        return self._call_app_method(
+            "write_range",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "write_range",
+            rk,
+            p.expected_fingerprint,
+            sheet=p.sheet,
+            a1_range=p.range,
+            values=p.values,
+            value_mode=p.value_mode,
+        )
+
+    def format_range(self, p: FormatRangeInput) -> dict[str, Any]:
+        rk = f"{p.sheet}!{p.range}"
+        return self._call_app_method(
+            "format_range",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "format_range",
+            rk,
+            None,
+            sheet=p.sheet,
+            a1_range=p.range,
+            bold=p.bold,
+            italic=p.italic,
+            fill_hex=p.fill_hex,
+            font_color_hex=p.font_color_hex,
+            number_format=p.number_format,
+        )
+
+    def manage_sheet(self, p: ManageSheetInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "manage_sheet",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "manage_sheet",
+            p.sheet,
+            None,
+            operation=p.operation,
+            sheet=p.sheet,
+            new_name=p.new_name,
+        )
+
+    def sort_filter_range(self, p: SortFilterRangeInput) -> dict[str, Any]:
+        rk = f"{p.sheet}!{p.range}"
+        return self._call_app_method(
+            "sort_filter_range",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "sort_filter_range",
+            rk,
+            None,
+            sheet=p.sheet,
+            a1_range=p.range,
+            sort_column=p.sort_column,
+            ascending=p.ascending,
+            has_header=p.has_header,
+            filter_column=p.filter_column,
+            filter_criteria=p.filter_criteria,
+            clear_filter=p.clear_filter,
+        )
+
+    def create_chart(self, p: CreateChartInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "create_chart",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "create_chart",
+            f"{p.sheet}!{p.source_range}",
+            None,
+            sheet=p.sheet,
+            source_range=p.source_range,
+            chart_type=p.chart_type,
+            title=p.title,
+            destination_cell=p.destination_cell,
+        )
+
+    def recalculate(self, p: RecalculateInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "recalculate",
+            p.target_id,
+            (AppName.EXCEL, AppName.CALC),
+            "recalculate",
+            p.sheet or "workbook",
+            None,
+            sheet=p.sheet,
+        )
+
+    # --- PowerPoint / Impress ---
+
+    def list_slides(self, p: ListSlidesInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "list_slides",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "list_slides",
+            "slides",
+            None,
+            limit=p.limit,
+            offset=p.offset,
+        )
+
+    def manage_slide(self, p: ManageSlideInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "manage_slide",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "manage_slide",
+            "slides",
+            None,
+            operation=p.operation,
+            slide_id=p.slide_id,
+            position=p.position,
+            layout=p.layout,
+            title=p.title,
+            speaker_notes=p.speaker_notes,
+        )
+
+    def edit_slide_text(self, p: EditSlideTextInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "edit_slide_text",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "edit_slide_text",
+            f"slide:{p.slide_id}",
+            p.expected_fingerprint,
+            slide_id=p.slide_id,
+            shape_id=p.shape_id,
+            text=p.text,
+            mode=p.mode,
+        )
+
+    def format_shape(self, p: FormatShapeInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "format_shape",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "format_shape",
+            f"slide:{p.slide_id}",
+            None,
+            slide_id=p.slide_id,
+            shape_id=p.shape_id,
+            bold=p.bold,
+            font_size=p.font_size,
+            fill_hex=p.fill_hex,
+            font_color_hex=p.font_color_hex,
+        )
+
+    def insert_slide_image(self, p: InsertSlideImageInput) -> dict[str, Any]:
+        resolved = str(self.path_policy.validate_local_path(p.local_path, must_exist=True))
+        return self._call_app_method(
+            "insert_slide_image",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "insert_slide_image",
+            f"slide:{p.slide_id}",
+            None,
+            slide_id=p.slide_id,
+            local_path=resolved,
+            left_pt=p.left_pt,
+            top_pt=p.top_pt,
+            width_pt=p.width_pt,
+            height_pt=p.height_pt,
+        )
+
+    def insert_slide_shape(self, p: InsertSlideShapeInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "insert_slide_shape",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "insert_slide_shape",
+            f"slide:{p.slide_id}",
+            None,
+            slide_id=p.slide_id,
+            shape_type=p.shape_type,
+            left_pt=p.left_pt,
+            top_pt=p.top_pt,
+            width_pt=p.width_pt,
+            height_pt=p.height_pt,
+            text=p.text,
+        )
+
+    def insert_slide_chart(self, p: InsertSlideChartInput) -> dict[str, Any]:
+        return self._call_app_method(
+            "insert_slide_chart",
+            p.target_id,
+            (AppName.POWERPOINT, AppName.IMPRESS),
+            "insert_slide_chart",
+            f"slide:{p.slide_id}",
+            None,
+            slide_id=p.slide_id,
+            chart_type=p.chart_type,
+            categories=p.categories,
+            series_name=p.series_name,
+            values=p.values,
+            title=p.title,
+            left_pt=p.left_pt,
+            top_pt=p.top_pt,
+            width_pt=p.width_pt,
+            height_pt=p.height_pt,
+        )
+
+    # --- Preview, Compatibility, Workflows & History ---
+
+    def _dispatch_by_name(self, tool_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
+        dispatch_map = {
+            "inspect_target": (InspectTargetInput, self.inspect_target),
+            "replace_text": (ReplaceTextInput, self.replace_text),
+            "insert_text": (InsertTextInput, self.insert_text),
+            "format_text": (FormatTextInput, self.format_text),
+            "insert_table": (InsertTableInput, self.insert_table),
+            "edit_table": (EditTableInput, self.edit_table),
+            "insert_image": (InsertImageInput, self.insert_image),
+            "set_page_layout": (SetPageLayoutInput, self.set_page_layout),
+            "read_range": (ReadRangeInput, self.read_range),
+            "write_range": (WriteRangeInput, self.write_range),
+            "format_range": (FormatRangeInput, self.format_range),
+            "manage_sheet": (ManageSheetInput, self.manage_sheet),
+            "sort_filter_range": (SortFilterRangeInput, self.sort_filter_range),
+            "create_chart": (CreateChartInput, self.create_chart),
+            "recalculate": (RecalculateInput, self.recalculate),
+            "list_slides": (ListSlidesInput, self.list_slides),
+            "manage_slide": (ManageSlideInput, self.manage_slide),
+            "edit_slide_text": (EditSlideTextInput, self.edit_slide_text),
+            "format_shape": (FormatShapeInput, self.format_shape),
+            "insert_slide_image": (InsertSlideImageInput, self.insert_slide_image),
+            "insert_slide_shape": (InsertSlideShapeInput, self.insert_slide_shape),
+            "insert_slide_chart": (InsertSlideChartInput, self.insert_slide_chart),
+            "save_target": (TargetOnlyInput, self.save_target),
+            "undo_last": (TargetOnlyInput, self.undo_last),
+        }
+        if tool_name not in dispatch_map:
+            return err_response(ErrorCode.UNSUPPORTED_CAPABILITY, f"Tool '{tool_name}' cannot be invoked dynamically.")
+        model_cls, handler = dispatch_map[tool_name]
+        validated = model_cls(**raw_args)
+        return handler(validated)
+
+    def prepare_changes(self, p: PrepareChangesInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter, target, doc_key = self._resolve_bound(p.target_id)
+            cs = self.preview.prepare(
+                target=target,
+                doc_key=doc_key,
+                adapter=adapter,
+                operations=p.operations,
+                include_visual_preview=p.include_visual_preview,
+            )
+            return ok_response(
+                target=target,
+                data={
+                    "change_set_id": cs.change_set_id,
+                    "preview_kind": cs.preview_kind,
+                    "baseline_fingerprint": cs.baseline_fingerprint,
+                    "diff_summary": cs.diff_summary,
+                    "visual_preview_note": cs.visual_preview_note,
+                },
+            )
+
+        return self._run_guarded("prepare_changes", _do, target_id=p.target_id)
+
+    def inspect_changes(self, p: ChangeSetIdInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            cs = self.preview.get(p.change_set_id)
+            return ok_response(
+                data={
+                    "change_set_id": cs.change_set_id,
+                    "target_id": cs.target_id,
+                    "applied": cs.applied,
+                    "preview_kind": cs.preview_kind,
+                    "baseline_fingerprint": cs.baseline_fingerprint,
+                    "diff_summary": cs.diff_summary,
+                }
+            )
+
+        return self._run_guarded("inspect_changes", _do)
+
+    def apply_changes(self, p: ChangeSetIdInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            cs = self.preview.get(p.change_set_id)
+            adapter, _target, _doc_key = self._resolve_bound(cs.target_id)
+            res = self.preview.apply(p.change_set_id, adapter=adapter, executor=self._dispatch_by_name)
+            refreshed = self.registry.get(cs.target_id).info
+            return ok_response(target=refreshed, data=res)
+
+        return self._run_guarded("apply_changes", _do)
+
+    def discard_changes(self, p: ChangeSetIdInput) -> dict[str, Any]:
+        return self._run_guarded("discard_changes", lambda: ok_response(data=self.preview.discard(p.change_set_id)))
+
+    def check_compatibility(self, p: CheckCompatibilityInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            _sa, src, _sk = self._resolve_bound(p.source_target_id)
+            _da, dst, _dk = self._resolve_bound(p.destination_target_id)
+            report = evaluate_compatibility(
+                source=src,
+                destination=dst,
+                payload_type=p.payload_type,
+                payload_metadata=p.payload_metadata,
+            )
+            return ok_response(data=report)
+
+        return self._run_guarded("check_compatibility", _do)
+
+    def run_workflow_plan(self, p: RunWorkflowPlanInput) -> dict[str, Any]:
+        def _fp(tid: str, region: str) -> str | None:
+            adapter, target, doc_key = self._resolve_bound(tid)
+            return adapter.get_region_fingerprint(target, doc_key, region)
+
+        return self._run_guarded(
+            "run_workflow_plan",
+            lambda: self.workflows.run(
+                name=p.name,
+                steps=p.steps,
+                confirm_lossy_conversions=p.confirm_lossy_conversions,
+                executor=self._dispatch_by_name,
+                fingerprint_fn=_fp,
+            ),
+        )
+
+    def list_task_history(self, p: ListTaskHistoryInput) -> dict[str, Any]:
+        return self._run_guarded(
+            "list_task_history",
+            lambda: ok_response(data={"tasks": self.history.list_tasks(task_id=p.task_id, limit=p.limit)}),
+        )
+
+    def recover_task(self, p: RecoverTaskInput) -> dict[str, Any]:
+        def _fp(tid: str, region: str) -> str | None:
+            try:
+                adapter, target, doc_key = self._resolve_bound(tid)
+                return adapter.get_region_fingerprint(target, doc_key, region)
+            except Exception:
+                return None
+
+        return self._run_guarded(
+            "recover_task",
+            lambda: ok_response(
+                data=self.history.recover(
+                    p.task_id,
+                    operation_ids=p.operation_ids,
+                    fingerprint_fn=_fp,
+                    executor=self._dispatch_by_name,
+                )
+            ),
+        )
+
+
+mcp = MCPServer("office_mcp")
+_service = OfficeMCPService()
+
+
+def _json(data: dict[str, Any]) -> str:
+    return json.dumps(data, ensure_ascii=False, default=str)
+
+
+@mcp.tool(name="list_targets", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def list_targets(params: ListTargetsInput) -> str:
+    """List running supported visible Office/LibreOffice applications and open documents."""
+    return _json(_service.list_targets(params))
+
+
+@mcp.tool(name="get_capabilities", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def get_capabilities(params: TargetOnlyInput) -> str:
+    """Return exact supported and unsupported operations for a bound target_id."""
+    return _json(_service.get_capabilities(params))
+
+
+@mcp.tool(name="attach_target", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def attach_target(params: TargetOnlyInput) -> str:
+    """Bind to a visible document target_id and compute its baseline fingerprint."""
+    return _json(_service.attach_target(params))
+
+
+@mcp.tool(name="open_visible", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def open_visible(params: OpenVisibleInput) -> str:
+    """Open an allowed local file or new blank document visibly without spawning a hidden instance."""
+    return _json(_service.open_visible(params))
+
+
+@mcp.tool(name="inspect_target", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def inspect_target(params: InspectTargetInput) -> str:
+    """Read bounded structured content and selection context from a bound target."""
+    return _json(_service.inspect_target(params))
+
+
+@mcp.tool(name="save_target", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def save_target(params: TargetOnlyInput) -> str:
+    """Save the bound document in place."""
+    return _json(_service.save_target(params))
+
+
+@mcp.tool(name="save_as", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
+def save_as(params: SavePathInput) -> str:
+    """Save the bound document to a permitted local destination path (requires overwrite=true to replace)."""
+    return _json(_service.save_as(params))
+
+
+@mcp.tool(name="export_pdf", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def export_pdf(params: SavePathInput) -> str:
+    """Export the bound document to a permitted local PDF path without replacing the editable document."""
+    return _json(_service.export_pdf(params))
+
+
+@mcp.tool(name="undo_last", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def undo_last(params: TargetOnlyInput) -> str:
+    """Best-effort undo of the last server edit when safely supported; otherwise returns UNDO_UNAVAILABLE."""
+    return _json(_service.undo_last(params))
+
+
+@mcp.tool(name="close_target", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
+def close_target(params: CloseTargetInput) -> str:
+    """Close a bound document safely (refuses dirty close without save_changes or discard_unsaved)."""
+    return _json(_service.close_target(params))
+
+
+@mcp.tool(name="replace_text", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def replace_text(params: ReplaceTextInput) -> str:
+    """Replace exact text in a Word or Writer document with match-count and fingerprint guards."""
+    return _json(_service.replace_text(params))
+
+
+@mcp.tool(name="insert_text", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def insert_text(params: InsertTextInput) -> str:
+    """Insert text at an explicit anchor (selection, paragraph, heading, document_end, header, footer)."""
+    return _json(_service.insert_text(params))
+
+
+@mcp.tool(name="format_text", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def format_text(params: FormatTextInput) -> str:
+    """Format text or apply heading styles in a bounded Word or Writer range."""
+    return _json(_service.format_text(params))
+
+
+@mcp.tool(name="insert_table", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def insert_table(params: InsertTableInput) -> str:
+    """Insert a table at an explicit anchor in Word or Writer."""
+    return _json(_service.insert_table(params))
+
+
+@mcp.tool(name="insert_image", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def insert_image(params: InsertImageInput) -> str:
+    """Insert a local image from a permitted folder into Word or Writer."""
+    return _json(_service.insert_image(params))
+
+
+@mcp.tool(name="set_page_layout", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def set_page_layout(params: SetPageLayoutInput) -> str:
+    """Set page orientation, margins, and primary header/footer text in Word or Writer."""
+    return _json(_service.set_page_layout(params))
+
+
+@mcp.tool(name="read_range", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def read_range(params: ReadRangeInput) -> str:
+    """Read bounded cell values, displayed text, formulas, and formats from Excel or Calc."""
+    return _json(_service.read_range(params))
+
+
+@mcp.tool(name="write_range", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def write_range(params: WriteRangeInput) -> str:
+    """Write literal values or formulas to a bounded Excel or Calc range."""
+    return _json(_service.write_range(params))
+
+
+@mcp.tool(name="format_range", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def format_range(params: FormatRangeInput) -> str:
+    """Apply number formatting, font styles, or cell fills to an Excel or Calc range."""
+    return _json(_service.format_range(params))
+
+
+@mcp.tool(name="manage_sheet", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
+def manage_sheet(params: ManageSheetInput) -> str:
+    """List, add, rename, or delete worksheets in Excel or Calc."""
+    return _json(_service.manage_sheet(params))
+
+
+@mcp.tool(name="sort_filter_range", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def sort_filter_range(params: SortFilterRangeInput) -> str:
+    """Sort a bounded Excel or Calc range while preserving headers."""
+    return _json(_service.sort_filter_range(params))
+
+
+@mcp.tool(name="create_chart", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def create_chart(params: CreateChartInput) -> str:
+    """Create a typed chart in Excel or Calc from a source range."""
+    return _json(_service.create_chart(params))
+
+
+@mcp.tool(name="recalculate", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def recalculate(params: RecalculateInput) -> str:
+    """Recalculate formulas in Excel or Calc and report formula errors."""
+    return _json(_service.recalculate(params))
+
+
+@mcp.tool(name="list_slides", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def list_slides(params: ListSlidesInput) -> str:
+    """List slides with stable slide_id, position, titles, and shapes in PowerPoint or Impress."""
+    return _json(_service.list_slides(params))
+
+
+@mcp.tool(name="manage_slide", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
+def manage_slide(params: ManageSlideInput) -> str:
+    """Add, duplicate, reorder, or delete slides by stable slide_id in PowerPoint or Impress."""
+    return _json(_service.manage_slide(params))
+
+
+@mcp.tool(name="edit_slide_text", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def edit_slide_text(params: EditSlideTextInput) -> str:
+    """Replace or append text in a specific slide shape."""
+    return _json(_service.edit_slide_text(params))
+
+
+@mcp.tool(name="format_shape", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def format_shape(params: FormatShapeInput) -> str:
+    """Format fill or text properties of a specific slide shape."""
+    return _json(_service.format_shape(params))
+
+
+@mcp.tool(name="insert_slide_image", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def insert_slide_image(params: InsertSlideImageInput) -> str:
+    """Insert an allowed local image onto a slide."""
+    return _json(_service.insert_slide_image(params))
+
+
+@mcp.tool(name="insert_slide_shape", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def insert_slide_shape(params: InsertSlideShapeInput) -> str:
+    """Insert a typed shape or textbox onto a slide."""
+    return _json(_service.insert_slide_shape(params))
+
+
+@mcp.tool(name="edit_table", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def edit_table(params: EditTableInput) -> str:
+    """Add a row to an existing Word or Writer table while preserving table styles and optional repeat headers."""
+    return _json(_service.edit_table(params))
+
+
+@mcp.tool(name="insert_slide_chart", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def insert_slide_chart(params: InsertSlideChartInput) -> str:
+    """Insert an editable native chart onto a PowerPoint slide."""
+    return _json(_service.insert_slide_chart(params))
+
+
+@mcp.tool(name="prepare_changes", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def prepare_changes(params: PrepareChangesInput) -> str:
+    """Preview proposed mutations without modifying the open document; returns a state-bound change_set_id."""
+    return _json(_service.prepare_changes(params))
+
+
+@mcp.tool(name="inspect_changes", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def inspect_changes(params: ChangeSetIdInput) -> str:
+    """Inspect a previously prepared change_set_id."""
+    return _json(_service.inspect_changes(params))
+
+
+@mcp.tool(name="apply_changes", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def apply_changes(params: ChangeSetIdInput) -> str:
+    """Apply a prepared change set after revalidating document state, then read back to verify."""
+    return _json(_service.apply_changes(params))
+
+
+@mcp.tool(name="discard_changes", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def discard_changes(params: ChangeSetIdInput) -> str:
+    """Discard a prepared change set without touching the document."""
+    return _json(_service.discard_changes(params))
+
+
+@mcp.tool(name="check_compatibility", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def check_compatibility(params: CheckCompatibilityInput) -> str:
+    """Check cross-suite transfer fidelity and flag unsupported or lossy transformations before editing."""
+    return _json(_service.check_compatibility(params))
+
+
+@mcp.tool(name="run_workflow_plan", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def run_workflow_plan(params: RunWorkflowPlanInput) -> str:
+    """Execute a multi-step cross-app or cross-suite workflow with freshness checks and task history."""
+    return _json(_service.run_workflow_plan(params))
+
+
+@mcp.tool(name="list_task_history", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def list_task_history(params: ListTaskHistoryInput) -> str:
+    """List recorded logical multi-app tasks, operations, verification statuses, and recovery options."""
+    return _json(_service.list_task_history(params))
+
+
+@mcp.tool(name="recover_task", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
+def recover_task(params: RecoverTaskInput) -> str:
+    """Safely recover supported earlier operations of a task without overwriting manual edits."""
+    return _json(_service.recover_task(params))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Live Office MCP local stdio server for Windows.")
+    parser.add_argument("--version", action="version", version=f"office-mcp {__version__}")
+    parser.add_argument(
+        "--allowed-dirs",
+        help="Semicolon-separated permitted local folders (overrides OFFICE_MCP_ALLOWED_DIRS).",
+    )
+    args = parser.parse_args()
+    if args.allowed_dirs:
+        os.environ["OFFICE_MCP_ALLOWED_DIRS"] = args.allowed_dirs
+        _service.path_policy = PathPolicy([Path(p.strip()).resolve() for p in args.allowed_dirs.split(";") if p.strip()])
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()
