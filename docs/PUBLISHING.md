@@ -8,7 +8,7 @@ Sign in to [PyPI publishing settings](https://pypi.org/manage/account/publishing
 
 | Field | Value |
 | --- | --- |
-| PyPI project name | `office-mcp` |
+| PyPI project name | `office-suite-mcp` |
 | Owner | `vijay-ps` |
 | Repository | `Office-Suite-MCP` |
 | Workflow filename | `release.yml` |
@@ -22,11 +22,11 @@ If the project already exists in your account, add the same publisher through it
 2. Run unit tests and the relevant local desktop checks; require Windows CI to pass.
 3. Build the wheel and source archive with `uv build`. Inspect the archive file lists before uploading.
 4. Create and publish a GitHub release with the two version-matched artifacts.
-5. Run `Publish to PyPI` on `main`, supplying the published tag (for example, `v0.3.0`).
+5. Run `Publish to PyPI` on `main`, supplying the published tag (for example, `v0.4.1`).
 6. Verify the PyPI version and both artifact hashes before advertising the PyPI install command.
 
 Run the workflow using the Actions UI or:
 
 ```powershell
-gh workflow run release.yml --repo vijay-ps/Office-Suite-MCP --ref main -f tag=v0.3.0
+gh workflow run release.yml --repo vijay-ps/Office-Suite-MCP --ref main -f tag=v0.4.1
 ```

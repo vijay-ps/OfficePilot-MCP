@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.4.1`
+
+- Aligned PyPI distribution metadata to `office-suite-mcp` (`office-suite-mcp` and `office-mcp` CLI entrypoints) with matching trusted-publishing release workflow checks.
+
 ## `0.4.0`
 
 - **Inbuilt Templates, Themes, Layouts & Installed Fonts (`49` Tools):** Added `list_builtin_templates` and `apply_builtin_template`, optional `builtin_template` parameter on `open_document` and `open_visible`, full `SlideMaster.CustomLayouts` support in `manage_slide` (`two_content`, `section_header`, `title_only`, `3_column`, etc.), and Windows font registry lookup.

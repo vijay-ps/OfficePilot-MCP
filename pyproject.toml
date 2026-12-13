@@ -1,6 +1,6 @@
 [project]
-name = "office-mcp"
-version = "0.4.0"
+name = "office-suite-mcp"
+version = "0.4.1"
 description = "Local Windows MCP server for Microsoft Office and LibreOffice documents (headless default or live visible)"
 readme = "README.md"
 license = "MIT"
@@ -34,6 +34,7 @@ Repository = "https://github.com/vijay-ps/Office-Suite-MCP"
 Issues = "https://github.com/vijay-ps/Office-Suite-MCP/issues"
 
 [project.scripts]
+office-suite-mcp = "office_mcp.server:main"
 office-mcp = "office_mcp.server:main"
 
 [build-system]

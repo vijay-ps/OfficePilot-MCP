@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/office-mcp
+      url: https://pypi.org/p/office-suite-mcp
     permissions:
       contents: read
       id-token: write
@@ -35,7 +35,7 @@ jobs:
           test "$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft)" = false
           gh release download "$RELEASE_TAG" --repo "$REPOSITORY" --pattern '*.whl' --pattern '*.tar.gz' --dir dist
           test "$(find dist -type f | wc -l)" -eq 2
-          test -f "dist/office_mcp-${RELEASE_TAG#v}-py3-none-any.whl"
-          test -f "dist/office_mcp-${RELEASE_TAG#v}.tar.gz"
+          test -f "dist/office_suite_mcp-${RELEASE_TAG#v}-py3-none-any.whl"
+          test -f "dist/office_suite_mcp-${RELEASE_TAG#v}.tar.gz"
       - name: Publish using PyPI trusted publishing
         uses: pypa/gh-action-pypi-publish@release/v1
