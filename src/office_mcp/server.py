@@ -1371,10 +1371,11 @@ def recover_task(params: RecoverTaskInput) -> str:
     description="Create a coordinated weekly status memo and executive slide deck from an open Excel or Calc workbook.",
 )
 def prompt_exec_weekly_report(workbook_path: str, output_dir: str = "") -> str:
+    preview_dir = output_dir or r"Documents\previews"
     return (
         f"1. Inspect or open '{workbook_path}' (headless by default unless visible editing is requested) and run summarize_range + audit_workbook.\n"
         "2. Draft a concise Word/Writer summary using list_builtin_templates / inbuilt styles, populate metrics with run_workflow_plan, and run audit_page_layout.\n"
-        f"3. Build a presentation using inbuilt .thmx themes and native charts (insert_slide_chart), then run audit_slide_visuals into '{output_dir or 'Documents\\previews'}' and fix any suggested_fixes via format_shape."
+        f"3. Build a presentation using inbuilt .thmx themes and native charts (insert_slide_chart), then run audit_slide_visuals into '{preview_dir}' and fix any suggested_fixes via format_shape."
     )
 
 

@@ -37,7 +37,7 @@ body:
     id: versions
     attributes:
       label: Environment versions
-      placeholder: "Windows 11, Office 2019 (16.0.x) / LibreOffice 26.8.x, officepilot-mcp 0.7.0"
+      placeholder: "Windows 11, Office 2019 (16.0.x) / LibreOffice 26.8.x, officepilot-mcp 0.7.1"
     validations:
       required: true
   - type: textarea

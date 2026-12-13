@@ -68,7 +68,7 @@ Python environments managed by `uv` typically do not bundle LibreOffice's C++ `u
 
 ```text
 src/office_mcp/
-  __init__.py          Package version (0.7.0)
+  __init__.py          Package version (0.7.1)
   __main__.py          `python -m office_mcp` entrypoint
   server.py            FastMCP tool/prompt/resource registrations (53 tools) & OfficeMCPService
   audit_helpers.py     Template slots, slide auto-fix geometry, workbook audits, PDF->PNG stats

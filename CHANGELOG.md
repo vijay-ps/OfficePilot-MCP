@@ -1,5 +1,9 @@
 # Changelog
 
+## `0.7.1`
+
+- **Python 3.11 Compatibility Fix:** Removed backslash inside an f-string expression in `server.py` (`prompt_exec_weekly_report`) so Python 3.11 syntax compilation and `Windows CI` pass alongside Python 3.12 and 3.13.
+
 ## `0.7.0`
 
 - **Template Slot Filling (`inspect_template_slots`, `fill_template`):** Discover and fill `{{slot}}` placeholders, Word `ContentControls`, and scalar Excel/Calc `NamedRanges` across all 6 apps while preserving fonts, headers/footers, logos, styles, and dependent formulas.
