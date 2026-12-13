@@ -18,9 +18,11 @@ from office_mcp.adapters.lo_bridge import get_lo_bridge
 from office_mcp.adapters.mso_excel import ExcelAdapter
 from office_mcp.adapters.mso_powerpoint import PowerPointAdapter
 from office_mcp.adapters.mso_word import WordAdapter
+from office_mcp.builtin_assets import discover_builtin_templates, discover_installed_fonts, resolve_builtin_template
 from office_mcp.capabilities import get_app_capabilities
 from office_mcp.contracts import (
     AppName,
+    ApplyBuiltinTemplateInput,
     AuditSlideVisualsInput,
     ChangeSetIdInput,
     CheckCompatibilityInput,
@@ -41,6 +43,7 @@ from office_mcp.contracts import (
     InsertTableInput,
     InsertTextInput,
     InspectTargetInput,
+    ListBuiltinTemplatesInput,
     ListSlidesInput,
     ListTargetsInput,
     ListTaskHistoryInput,
@@ -215,34 +218,74 @@ class OfficeMCPService:
         return self._run_guarded("attach_target", _do, target_id=params.target_id)
 
     def open_document(self, params: OpenDocumentInput) -> dict[str, Any]:
-        def _do() -> dict[str, Any]:
-            adapter = self._adapter_for(params.app)
-            if adapter.suite != params.suite:
-                raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"App '{params.app.value}' does not belong to suite '{params.suite.value}'.")
-            resolved_path: str | None = None
-            if params.path:
-                resolved_path = str(self.path_policy.validate_local_path(params.path, must_exist=True))
-            with self.queues.serialize(f"{params.suite.value}:{params.app.value}"):
-                info_dict, doc_key = adapter.open_visible(resolved_path, headed=params.headed)
-            t_info = self.registry.register_or_update(info_dict, doc_key)
-            return ok_response(target=t_info, data={"opened": True, "headed": params.headed})
-
-        return self._run_guarded("open_document", _do)
+        return self._open_impl(params.suite, params.app, params.path, params.headed, params.builtin_template, "open_document")
 
     def open_visible(self, params: OpenVisibleInput) -> dict[str, Any]:
-        def _do() -> dict[str, Any]:
-            adapter = self._adapter_for(params.app)
-            if adapter.suite != params.suite:
-                raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"App '{params.app.value}' does not belong to suite '{params.suite.value}'.")
-            resolved_path: str | None = None
-            if params.path:
-                resolved_path = str(self.path_policy.validate_local_path(params.path, must_exist=True))
-            with self.queues.serialize(f"{params.suite.value}:{params.app.value}"):
-                info_dict, doc_key = adapter.open_visible(resolved_path, headed=params.headed)
-            t_info = self.registry.register_or_update(info_dict, doc_key)
-            return ok_response(target=t_info, data={"opened": True, "headed": params.headed})
+        return self._open_impl(params.suite, params.app, params.path, params.headed, params.builtin_template, "open_visible")
 
-        return self._run_guarded("open_visible", _do)
+    def _open_impl(
+        self,
+        suite: Suite,
+        app: AppName,
+        path: str | None,
+        headed: bool,
+        builtin_template: str | None,
+        op_name: str,
+    ) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter = self._adapter_for(app)
+            if adapter.suite != suite:
+                raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"App '{app.value}' does not belong to suite '{suite.value}'.")
+            resolved_path: str | None = None
+            if path:
+                resolved_path = str(self.path_policy.validate_local_path(path, must_exist=True))
+            tpl_meta: dict[str, Any] | None = None
+            if builtin_template:
+                tpl_meta = resolve_builtin_template(builtin_template, suite=suite, app=app)
+                if suite == Suite.LIBREOFFICE and resolved_path is None:
+                    resolved_path = tpl_meta["path"]
+            with self.queues.serialize(f"{suite.value}:{app.value}"):
+                info_dict, doc_key = adapter.open_visible(resolved_path, headed=headed)
+            t_info = self.registry.register_or_update(info_dict, doc_key)
+            applied_tpl: str | None = None
+            if tpl_meta and suite == Suite.MICROSOFT:
+                with self.queues.serialize(f"{suite.value}:{app.value}"):
+                    res = adapter.apply_builtin_template(t_info, doc_key, tpl_meta["path"])
+                applied_tpl = res.get("applied_theme", tpl_meta["name"])
+            return ok_response(target=t_info, data={"opened": True, "headed": headed, "builtin_template": applied_tpl or (tpl_meta["name"] if tpl_meta else None)})
+
+        return self._run_guarded(op_name, _do)
+
+    def list_builtin_templates(self, params: ListBuiltinTemplatesInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            items = discover_builtin_templates(suite=params.suite, app=params.app)[: params.limit]
+            data: dict[str, Any] = {"templates": items, "total_listed": len(items)}
+            if params.include_fonts:
+                data["installed_fonts"] = discover_installed_fonts(limit=params.limit)
+            target_info: TargetInfo | None = None
+            if params.target_id:
+                adapter, target_info, doc_key = self._resolve_bound(params.target_id)
+                if hasattr(adapter, "get_builtin_layout_info"):
+                    data["target_layouts_and_theme"] = adapter.get_builtin_layout_info(target_info, doc_key)
+            return ok_response(target=target_info, data=data)
+
+        return self._run_guarded("list_builtin_templates", _do, target_id=params.target_id)
+
+    def apply_builtin_template(self, params: ApplyBuiltinTemplateInput) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
+            adapter, target, doc_key = self._resolve_bound(params.target_id)
+            if not hasattr(adapter, "apply_builtin_template"):
+                raise OfficeOperationError(
+                    ErrorCode.UNSUPPORTED_CAPABILITY,
+                    f"apply_builtin_template is not supported on {target.suite.value} {target.app.value}; pass builtin_template to open_document instead.",
+                    target=target,
+                )
+            tpl = resolve_builtin_template(params.template_name, suite=target.suite, app=target.app)
+            with self.queues.serialize(f"{target.suite.value}:{target.app.value}"):
+                data = adapter.apply_builtin_template(target, doc_key, tpl["path"])
+            return ok_response(target=target, data=data)
+
+        return self._run_guarded("apply_builtin_template", _do, target_id=params.target_id)
 
     def inspect_dialog(self, params: TargetOnlyInput) -> dict[str, Any]:
         def _do() -> dict[str, Any]:
@@ -1015,7 +1058,17 @@ class OfficeMCPService:
         )
 
 
-mcp = MCPServer("office_mcp")
+_NATIVE_ASSET_INSTRUCTIONS = (
+    "Always build documents, spreadsheets, and presentations using Microsoft Office and LibreOffice inbuilt "
+    "templates/themes (call list_builtin_templates and apply_builtin_template or pass builtin_template to open_document), "
+    "built-in slide master layouts (such as title_slide, title_and_content, two_content, section_header, 3_column), "
+    "installed system/theme fonts, and native editable Office charts (create_chart, insert_slide_chart). "
+    "NEVER generate AI images, hand-drawn fake shape banners pretending to be slide templates, fake text charts, "
+    "or invented fonts. Only insert real local image files provided or approved by the user (insert_image, insert_slide_image). "
+    "NEVER write tool/AI attribution or watermarks (such as 'Built with ...' or MCP branding) inside generated files."
+)
+
+mcp = MCPServer("office_mcp", instructions=_NATIVE_ASSET_INSTRUCTIONS)
 _service = OfficeMCPService()
 
 
@@ -1027,6 +1080,18 @@ def _json(data: dict[str, Any]) -> str:
 def list_targets(params: ListTargetsInput) -> str:
     """List running supported visible Office/LibreOffice applications and open documents."""
     return _json(_service.list_targets(params))
+
+
+@mcp.tool(name="list_builtin_templates", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def list_builtin_templates(params: ListBuiltinTemplatesInput) -> str:
+    """List inbuilt Office/LibreOffice templates, themes, slide master layouts, and installed Windows fonts."""
+    return _json(_service.list_builtin_templates(params))
+
+
+@mcp.tool(name="apply_builtin_template", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+def apply_builtin_template(params: ApplyBuiltinTemplateInput) -> str:
+    """Apply an inbuilt Office theme/template (.thmx/.potx) natively to an open presentation, document, or workbook."""
+    return _json(_service.apply_builtin_template(params))
 
 
 @mcp.tool(name="get_capabilities", annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})

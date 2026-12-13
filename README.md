@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/vijay-ps/Office-Suite-MCP)](https://github.com/vijay-ps/Office-Suite-MCP/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Platform Windows](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#requirements)
-[![MCP Tools](https://img.shields.io/badge/MCP%20tools-47-6E56CF.svg)](docs/TOOLS.md)
+[![MCP Tools](https://img.shields.io/badge/MCP%20tools-49-6E56CF.svg)](docs/TOOLS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOffice** (**Writer**, **Calc**, **Impress**) locally on Windows over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/). Runs **headless in the background by default** to avoid window clutter, or attaches **visibly in place** to the documents you already have open side by side.
@@ -39,7 +39,7 @@ Control **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOf
 - **Never Edits the Wrong Window:** Binds explicitly by process/window identity and region SHA-256 fingerprints—changing window focus or editing manually never gets overwritten (`TARGET_CHANGED`, `AMBIGUOUS_TARGET`).
 - **Preview & Snapshot Recovery:** Stage multi-step diffs cleanly with `prepare_changes` -> `inspect_changes` -> `apply_changes`, track multi-app runs in `list_task_history`, and undo supported changes via `undo_last` or `recover_task` (automatically refusing if you edited manually afterward).
 - **Large Sheet & Visual Safety:** Bounded reads keep context lean; `summarize_range` aggregates `>5,000`-cell tables in chunks, and `audit_slide_visuals` renders slide PNGs to catch low contrast, overlapping shapes, or clipped text.
-- **Strictly Local & Typed:** Runs locally over `stdio` with **47** Pydantic-validated tools, literal formula-injection protection, and folder allowlists (`OFFICE_MCP_ALLOWED_DIRS`).
+- **Strictly Local & Native:** Runs locally over `stdio` with **49** Pydantic-validated tools, built-in Office/LibreOffice template & theme discovery (`list_builtin_templates`, `apply_builtin_template`), literal formula-injection protection, and folder allowlists (`OFFICE_MCP_ALLOWED_DIRS`).
 
 ---
 
@@ -135,7 +135,7 @@ Configure a standard `stdio` MCP server using:
 
 | Page | What is in it |
 | --- | --- |
-| [Tool reference](docs/TOOLS.md) | All 47 tools, grouped by workflow stage with defaults and limits |
+| [Tool reference](docs/TOOLS.md) | All 49 tools, grouped by workflow stage with defaults and limits |
 | [Recipes](docs/RECIPES.md) | Headless vs. live workflows, preview loops, >5k summarization, visual audits |
 | [How it works](docs/ARCHITECTURE.md) | Architecture, COM STA & UNO isolation, security boundaries, layout |
 | [Errors and gotchas](docs/GOTCHAS.md) | All 17 `error.code` types and Office/LibreOffice behaviors worth knowing |

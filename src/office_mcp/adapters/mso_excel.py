@@ -836,6 +836,16 @@ class ExcelAdapter:
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
+    def apply_builtin_template(self, target: TargetInfo, doc_key: str, template_path: str) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            _app, wb = self._resolve_wb(target, doc_key)
+            wb.ApplyTheme(template_path)
+            return {"applied_theme": Path(template_path).stem, "template_path": template_path, "verified": True}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
     def close_target(self, target: TargetInfo, doc_key: str, save_changes: bool, discard_unsaved: bool) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
             app_obj, wb = self._resolve_wb(target, doc_key)

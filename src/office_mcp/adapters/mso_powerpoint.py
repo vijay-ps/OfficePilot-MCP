@@ -307,13 +307,34 @@ class PowerPointAdapter:
             _app, pres = self._resolve_pres(target, doc_key)
             if operation == "add":
                 pos = position if position is not None else (int(pres.Slides.Count) + 1)
-                layout_id = PP_LAYOUT_BLANK if layout == "blank" else (PP_LAYOUT_TITLE if layout == "title" else PP_LAYOUT_TEXT)
-                slide = pres.Slides.Add(pos, layout_id)
+                slide = None
+                if layout:
+                    alias = {"title": "title_slide", "text": "title_and_content", "blank": "blank"}.get(
+                        layout.strip().lower(),
+                        layout.strip().lower().replace(" ", "_"),
+                    )
+                    try:
+                        for cl in pres.SlideMaster.CustomLayouts:
+                            cl_slug = str(cl.Name).strip().lower().replace(" ", "_")
+                            if cl_slug == alias or str(cl.Name).strip().lower() == layout.strip().lower():
+                                slide = pres.Slides.AddSlide(pos, cl)
+                                break
+                    except Exception:
+                        slide = None
+                if slide is None:
+                    layout_id = PP_LAYOUT_BLANK if layout == "blank" else (PP_LAYOUT_TITLE if layout == "title" else PP_LAYOUT_TEXT)
+                    slide = pres.Slides.Add(pos, layout_id)
                 if title and slide.Shapes.HasTitle:
                     slide.Shapes.Title.TextFrame.TextRange.Text = title
                 if speaker_notes:
                     slide.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text = speaker_notes
-                return {"slide_id": int(slide.SlideID), "position": int(slide.SlideIndex), "operation": "add", "verified": True}
+                return {
+                    "slide_id": int(slide.SlideID),
+                    "position": int(slide.SlideIndex),
+                    "layout": str(getattr(getattr(slide, "CustomLayout", None), "Name", layout or "")),
+                    "operation": "add",
+                    "verified": True,
+                }
             if slide_id is None:
                 raise OfficeOperationError(ErrorCode.INVALID_RANGE, f"slide_id is required for '{operation}'.")
             slide = self._find_slide(pres, slide_id)
@@ -692,6 +713,44 @@ class PowerPointAdapter:
                     }
                 )
             return {"audited_count": len(findings), "slides": findings}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def get_builtin_layout_info(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            _app, pres = self._resolve_pres(target, doc_key, allow_protected_read=True)
+            design_name = str(pres.Designs(1).Name) if int(pres.Designs.Count) >= 1 else ""
+            major_font = ""
+            minor_font = ""
+            try:
+                scheme = pres.SlideMaster.Theme.ThemeFontScheme
+                major_font = str(scheme.MajorFont(1).Name or "")
+                minor_font = str(scheme.MinorFont(1).Name or "")
+            except Exception:
+                pass
+            layouts = []
+            try:
+                for idx, cl in enumerate(pres.SlideMaster.CustomLayouts, start=1):
+                    nm = str(cl.Name)
+                    layouts.append({"index": idx, "name": nm, "slug": nm.strip().lower().replace(" ", "_")})
+            except Exception:
+                pass
+            return {
+                "active_theme": design_name,
+                "theme_fonts": {"major": major_font, "minor": minor_font},
+                "slide_layouts": layouts,
+            }
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def apply_builtin_template(self, target: TargetInfo, doc_key: str, template_path: str) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            _app, pres = self._resolve_pres(target, doc_key)
+            pres.ApplyTheme(template_path)
+            design_name = str(pres.Designs(1).Name) if int(pres.Designs.Count) >= 1 else Path(template_path).stem
+            return {"applied_theme": design_name, "template_path": template_path, "verified": True}
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 

@@ -103,6 +103,8 @@ def test_fastmcp_registers_all_tools() -> None:
     names = {t.name for t in tools}
     for required in (
         "list_targets",
+        "list_builtin_templates",
+        "apply_builtin_template",
         "get_capabilities",
         "attach_target",
         "open_document",
@@ -137,14 +139,17 @@ def test_fastmcp_registers_all_tools() -> None:
         "recover_task",
     ):
         assert required in names
-    assert len(names) == 47
+    assert len(names) == 49
 
 
 def test_v2_headless_defaults_and_capabilities() -> None:
     doc_default = OpenDocumentInput(suite=Suite.MICROSOFT, app=AppName.EXCEL)
     assert doc_default.headed is False
-    vis_default = OpenVisibleInput(suite=Suite.MICROSOFT, app=AppName.EXCEL)
+    assert doc_default.builtin_template is None
+    vis_default = OpenVisibleInput(suite=Suite.MICROSOFT, app=AppName.EXCEL, builtin_template="Ion Boardroom")
     assert vis_default.headed is True
+    assert vis_default.builtin_template == "Ion Boardroom"
+    assert "inbuilt" in (mcp.instructions or "").lower()
     sr = SummarizeRangeInput(target_id="x1", sheet="Sheet1")
     assert sr.chunk_rows == 2000
 
@@ -157,3 +162,22 @@ def test_v2_headless_defaults_and_capabilities() -> None:
             cap = get_app_capabilities(suite, app)
             assert cap["supports_headless"] is True
             assert "undo_last" in cap["supported_operations"]
+
+
+def test_builtin_templates_discovery_and_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    from office_mcp import builtin_assets
+
+    tpls = builtin_assets.discover_builtin_templates()
+    assert isinstance(tpls, list)
+    monkeypatch.setattr(
+        builtin_assets,
+        "discover_builtin_templates",
+        lambda suite=None, app=None: [
+            {"name": "Ion Boardroom", "suite": "microsoft", "kind": "theme", "extension": ".thmx", "path": "C:/Program Files/Microsoft Office/root/Document Themes 16/Ion Boardroom.thmx"}
+        ],
+    )
+    resolved = builtin_assets.resolve_builtin_template("ion boardroom")
+    assert resolved["name"] == "Ion Boardroom"
+    with pytest.raises(OfficeOperationError) as exc:
+        builtin_assets.resolve_builtin_template("nonexistent_ai_theme")
+    assert exc.value.code == ErrorCode.INVALID_RANGE

@@ -789,6 +789,32 @@ class WordAdapter:
 
         return self._exec.run(lambda: call_with_busy_retry(_run))
 
+    def get_builtin_layout_info(self, target: TargetInfo, doc_key: str) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            _app, doc = self._resolve_doc(target, doc_key, allow_protected_read=True)
+            built_in_styles: list[str] = []
+            for st in doc.Styles:
+                try:
+                    if bool(st.BuiltIn) and bool(st.QuickStyle):
+                        built_in_styles.append(str(st.NameLocal))
+                except Exception:
+                    continue
+                if len(built_in_styles) >= 40:
+                    break
+            return {"builtin_quick_styles": built_in_styles}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
+    def apply_builtin_template(self, target: TargetInfo, doc_key: str, template_path: str) -> dict[str, Any]:
+        ensure_window_ready_for_mutation(target)
+
+        def _run() -> dict[str, Any]:
+            _app, doc = self._resolve_doc(target, doc_key)
+            doc.ApplyDocumentTheme(template_path)
+            return {"applied_theme": Path(template_path).stem, "template_path": template_path, "verified": True}
+
+        return self._exec.run(lambda: call_with_busy_retry(_run))
+
     def close_target(self, target: TargetInfo, doc_key: str, save_changes: bool, discard_unsaved: bool) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
             app_obj, doc = self._resolve_doc(target, doc_key)

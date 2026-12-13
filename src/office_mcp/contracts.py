@@ -165,6 +165,7 @@ class OpenVisibleInput(StrictInput):
     app: AppName
     path: str | None = Field(default=None, description="Optional local file path inside permitted folders")
     headed: bool = Field(default=True, description="True for visible desktop window; false for headless background processing")
+    builtin_template: str | None = Field(default=None, description="Optional inbuilt Office/LibreOffice theme or template name from list_builtin_templates")
 
 
 class OpenDocumentInput(StrictInput):
@@ -172,6 +173,7 @@ class OpenDocumentInput(StrictInput):
     app: AppName
     path: str | None = Field(default=None, description="Optional local file path inside permitted folders")
     headed: bool = Field(default=False, description="Defaults to false (headless); set true only when visible desktop UI is intended")
+    builtin_template: str | None = Field(default=None, description="Optional inbuilt Office/LibreOffice theme or template name from list_builtin_templates")
 
 
 class InspectTargetInput(StrictInput):
@@ -504,3 +506,16 @@ class ListTaskHistoryInput(StrictInput):
 class RecoverTaskInput(StrictInput):
     task_id: str = Field(..., min_length=1)
     operation_ids: list[str] | None = None
+
+
+class ListBuiltinTemplatesInput(StrictInput):
+    suite: Suite | None = Field(default=None, description="Optional suite filter: microsoft or libreoffice")
+    app: AppName | None = Field(default=None, description="Optional app filter")
+    target_id: str | None = Field(default=None, description="Optional open target_id to include its active theme, layouts, and styles")
+    include_fonts: bool = Field(default=False, description="Include installed Windows system font names")
+    limit: int = Field(default=60, ge=1, le=200)
+
+
+class ApplyBuiltinTemplateInput(StrictInput):
+    target_id: str = Field(..., min_length=1)
+    template_name: str = Field(..., min_length=1, description="Inbuilt Office theme/template name from list_builtin_templates")

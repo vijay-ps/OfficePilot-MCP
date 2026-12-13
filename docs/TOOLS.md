@@ -1,6 +1,6 @@
 # Tool reference
 
-All **47 tools** in `office-mcp`, grouped by workflow stage.
+All **49 tools** in `office-mcp`, grouped by workflow stage.
 
 Back to the [main README](../README.md).
 
@@ -15,15 +15,17 @@ See [Errors and gotchas](GOTCHAS.md) for all `error.code` values and recovery be
 
 ---
 
-## Discovery, lifecycle, and dialogs (`12`)
+## Discovery, lifecycle, templates, and dialogs (`14`)
 
 | Tool | Signature & defaults | What it does |
 |---|---|---|
 | `list_targets` | `(suite=None, app=None)` | Lists running supported apps and open documents (both live desktop windows and active headless sessions). Assigns session-scoped `target_id` values. |
+| `list_builtin_templates` | `(suite=None, app=None, target_id=None, include_fonts=False, limit=60)` | Lists inbuilt Office/LibreOffice `.thmx`/`.potx`/`.otp` templates & themes, installed Windows fonts, and (when `target_id` is passed) live SlideMaster `CustomLayouts` and theme fonts. |
+| `apply_builtin_template` | `(target_id, template_name)` | Applies an inbuilt Microsoft Office `.thmx`/`.potx` theme natively to an open presentation, document, or workbook. |
 | `get_capabilities` | `(target_id)` | Returns supported/unsupported operations, suite/app version, and notes for a bound `target_id`. |
 | `attach_target` | `(target_id)` | Binds `target_id` as the active target and validates its live identity. |
-| `open_document` | `(suite, app, path=None, headed=False)` | Opens a file (or creates a new blank document) **headless by default**. Set `headed=True` to open a visible desktop window. |
-| `open_visible` | `(suite, app, path=None, headed=True)` | Opens a file (or creates a new blank document) **visibly by default**. Pass `headed=False` for headless execution. |
+| `open_document` | `(suite, app, path=None, headed=False, builtin_template=None)` | Opens a file (or creates a new blank document with optional inbuilt template/theme) **headless by default**. Set `headed=True` to open a visible desktop window. |
+| `open_visible` | `(suite, app, path=None, headed=True, builtin_template=None)` | Opens a file (or creates a new blank document with optional inbuilt template/theme) **visibly by default**. Pass `headed=False` for headless execution. |
 | `inspect_dialog` | `(target_id)` | Inspects blocking modal dialogs (title, prompt text, button labels) via Windows UI Automation without clicking anything. *(Microsoft Office)* |
 | `inspect_target` | `(target_id, scope="summary", limit=20, offset=0)` | Reads bounded content and current selection (`scope`: `"summary"`, `"selection"`, `"paragraphs"`, `"headings"`, `"tables"`, `"sheets"`, `"named_ranges"`, `"slides"`). |
 | `save_target` | `(target_id)` | Saves an already-saved document in place. |
@@ -77,7 +79,7 @@ PowerPoint slides are addressed by persistent `slide_id` (derived from `SlideID`
 | Tool | Signature & defaults | What it does |
 |---|---|---|
 | `list_slides` | `(target_id, limit=30, offset=0)` | Lists slides with stable `slide_id`, 1-based `position`, title, shapes (`shape_id`, geometry, `out_of_bounds` flag), and a deck fingerprint. |
-| `manage_slide` | `(target_id, operation, slide_id=None, position=None, layout=None, title=None, speaker_notes=None)` | Adds, duplicates, reorders, or deletes slides (`operation`: `"add"`, `"duplicate"`, `"reorder"`, `"delete"`). |
+| `manage_slide` | `(target_id, operation, slide_id=None, position=None, layout=None, title=None, speaker_notes=None)` | Adds, duplicates, reorders, or deletes slides (`operation`: `"add"`, `"duplicate"`, `"reorder"`, `"delete"`); matches any inbuilt SlideMaster `CustomLayout` name (`"title"`, `"text"`, `"two_content"`, `"section_header"`, `"title_only"`, `"3_column"`, `"blank"`, etc.). |
 | `edit_slide_text` | `(target_id, slide_id, text, shape_id=None, mode="replace", expected_fingerprint=None)` | Replaces/appends shape text (`shape_id=None` auto-selects when unambiguous) or updates `"speaker_notes"`. |
 | `format_shape` | `(target_id, slide_id, shape_id, bold=None, font_size=None, fill_hex=None, font_color_hex=None)` | Styles shape fill color (`#RRGGBB`) and text font properties. |
 | `insert_slide_image` | `(target_id, slide_id, local_path, left_pt=72.0, top_pt=120.0, width_pt=360.0, height_pt=240.0)` | Places an allowed local image at exact point coordinates. |
