@@ -12,11 +12,18 @@
 **OfficePilot MCP** controls **Microsoft Office** (**Word**, **Excel**, **PowerPoint**) and **LibreOffice** (**Writer**, **Calc**, **Impress**) locally on Windows over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/). Runs **headless in the background by default** to avoid window clutter, or attaches **visibly in place** to the documents you already have open side by side.
 
 ```text
-> Read the Q4 sales table from my open Calc sheet, update the summary in my open
-> Word report, add a chart to my Impress deck, and run a visual check before saving.
+> Read Q4 revenue from Calc, fill & hyperlink our Writer brief (with preview diff),
+> then add an Impress chart & run a visual audit before saving.
 ```
 
+![OfficePilot MCP live side-by-side Calc, Writer, and Impress demo](docs/assets/demo.gif)
+
+<details>
+<summary>Microsoft PowerPoint live showcase (built-in theme + native chart)</summary>
+
 ![OfficePilot MCP live PowerPoint presentation showcase](docs/assets/slide_showcase.png)
+
+</details>
 
 ---
 
