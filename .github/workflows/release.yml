@@ -1,0 +1,41 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag to upload
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pypi-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/office-mcp
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download published release artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          test "$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft)" = false
+          gh release download "$RELEASE_TAG" --repo "$REPOSITORY" --pattern '*.whl' --pattern '*.tar.gz' --dir dist
+          test "$(find dist -type f | wc -l)" -eq 2
+          test -f "dist/office_mcp-${RELEASE_TAG#v}-py3-none-any.whl"
+          test -f "dist/office_mcp-${RELEASE_TAG#v}.tar.gz"
+      - name: Publish using PyPI trusted publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
