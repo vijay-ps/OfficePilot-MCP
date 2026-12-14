@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OfficePilot MCP — Control Microsoft Office &amp; LibreOffice from Any AI Client</title>
+  <meta name="description" content="Local Windows MCP server for Word, Excel, PowerPoint, and LibreOffice Writer, Calc, Impress. Headless by default or live side-by-side editing with SHA-256 guards, preview diffs, and 53 typed tools." />
+  <meta property="og:title" content="OfficePilot MCP — Local Windows MCP for Office &amp; LibreOffice" />
+  <meta property="og:description" content="53 typed tools across Word, Excel, PowerPoint, Writer, Calc, and Impress. Run headless or attach live side-by-side via uvx officepilot-mcp." />
+  <meta property="og:image" content="assets/demo.gif" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand">
+        <img src="assets/logo.png" alt="OfficePilot MCP logo" width="32" height="32" />
+        <span class="brand-name">OfficePilot MCP</span>
+        <span class="version-pill" id="version-badge">v0.7.2</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#setup">Quick Setup</a>
+        <a href="#features">Why OfficePilot</a>
+        <a href="#matrix">6-App Matrix</a>
+        <a href="#tools">Tools (53)</a>
+        <a href="#safety">Safety</a>
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-ghost" href="https://pypi.org/project/officepilot-mcp/" target="_blank" rel="noopener">PyPI</a>
+        <a class="btn btn-primary" href="https://github.com/vijay-ps/OfficePilot-MCP" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1>Control Word, Excel, PowerPoint and LibreOffice from your AI client</h1>
+          <p class="hero-lead">
+            A local Windows stdio MCP server that runs silently in the background by default, or attaches side-by-side to documents already open on your desktop—guarded by window identity checks, SHA-256 fingerprints, and staged diff previews.
+          </p>
+
+          <div class="quick-cmd" role="region" aria-label="Quick CLI command">
+            <code>uvx officepilot-mcp doctor</code>
+            <button type="button" class="copy-btn" data-copy="uvx officepilot-mcp doctor">Copy</button>
+          </div>
+
+          <div class="hero-ctas">
+            <a class="btn btn-primary btn-lg" href="#setup">Connect Your AI Client</a>
+            <a class="btn btn-outline btn-lg" href="#tools">Explore 53 Tools</a>
+          </div>
+
+          <dl class="hero-stats">
+            <div>
+              <dt>Desktop Apps</dt>
+              <dd>6 Native Suites</dd>
+            </div>
+            <div>
+              <dt>MCP Primitives</dt>
+              <dd>53 Tools · 5 Prompts</dd>
+            </div>
+            <div>
+              <dt>Transport</dt>
+              <dd>Local stdio (Windows)</dd>
+            </div>
+            <div>
+              <dt>License</dt>
+              <dd>MIT Open Source</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="hero-media">
+          <div class="media-frame">
+            <div class="media-bar">
+              <div class="media-tabs" role="tablist" aria-label="Showcase preview">
+                <button type="button" class="media-tab active" role="tab" aria-selected="true" data-media="demo">Live Calc → Writer → Impress</button>
+                <button type="button" class="media-tab" role="tab" aria-selected="false" data-media="ppt">PowerPoint Inbuilt Theme</button>
+              </div>
+              <span class="media-hint">Real Windows COM &amp; UNO</span>
+            </div>
+            <div class="media-stage">
+              <img id="showcase-img" src="assets/demo.gif" alt="Live side-by-side execution in LibreOffice Calc, Writer, and Impress controlled by OfficePilot MCP" />
+            </div>
+            <p class="media-caption" id="showcase-caption">
+              Reads Calc formulas with SHA-256 verification, previews and fills Writer template slots, inserts a native Impress chart, and runs a visual layout audit.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="setup" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Connect in 10 seconds</h2>
+          <p>Requires Windows 10/11 (64-bit), Python 3.11+ with <code>uv</code>, and Microsoft Office 2019+ and/or 64-bit LibreOffice 26.8+.</p>
+        </div>
+
+        <div class="configurator">
+          <div class="config-controls">
+            <div class="client-tabs" role="tablist" aria-label="Select MCP client">
+              <button type="button" class="client-tab active" role="tab" aria-selected="true" data-client="antigravity">Antigravity</button>
+              <button type="button" class="client-tab" role="tab" aria-selected="false" data-client="claude-desktop">Claude Desktop</button>
+              <button type="button" class="client-tab" role="tab" aria-selected="false" data-client="claude-code">Claude Code</button>
+              <button type="button" class="client-tab" role="tab" aria-selected="false" data-client="cursor">Cursor</button>
+              <button type="button" class="client-tab" role="tab" aria-selected="false" data-client="vscode">VS Code</button>
+              <button type="button" class="client-tab" role="tab" aria-selected="false" data-client="codex">Codex CLI</button>
+            </div>
+
+            <label class="dir-input-wrap">
+              <span>Optional allowed folders (<code>OFFICE_MCP_ALLOWED_DIRS</code>)</span>
+              <input id="allowed-dirs-input" type="text" placeholder="Leave blank for default Documents folder, or enter e.g. C:\Work\Reports" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="code-panel">
+            <div class="code-panel-bar">
+              <span id="config-path-label">~/.gemini/antigravity/mcp_config.json</span>
+              <button type="button" class="copy-btn" id="copy-config-btn">Copy Config</button>
+            </div>
+            <pre><code id="config-output"></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Built to prevent desktop automation failures</h2>
+          <p>Traditional Office scripts steal window focus, overwrite manual edits, or flood context windows with raw XML. OfficePilot MCP separates safe defaults from explicit live editing.</p>
+        </div>
+
+        <div class="pillars-grid">
+          <article class="pillar">
+            <h3>Headless default, visible attach on demand</h3>
+            <p><code>open_document</code> opens files quietly in the background without stealing focus. Switch to <code>open_visible</code> or bind directly to open windows with <code>list_targets</code> and <code>attach_target</code>.</p>
+          </article>
+          <article class="pillar">
+            <h3>Window identity + SHA-256 guards</h3>
+            <p>Targets bind by process ID, window handle, and document path—never by whatever window currently has focus. Writes check per-region SHA-256 fingerprints and abort cleanly with <code>TARGET_CHANGED</code> if you edited manually.</p>
+          </article>
+          <article class="pillar">
+            <h3>Preview diffs &amp; guarded undo</h3>
+            <p>Stage multi-step edits with <code>prepare_changes</code>, inspect diffs via <code>inspect_changes</code>, and apply with <code>apply_changes</code>. Recover supported edits via <code>undo_last</code> or <code>recover_task</code>—refusing rollback if manual edits intervened.</p>
+          </article>
+          <article class="pillar">
+            <h3>Inbuilt templates, chunking &amp; visual audits</h3>
+            <p>New decks automatically load installed PowerPoint (<code>.thmx</code>/<code>.potx</code>) or Impress (<code>.otp</code>) templates and return slide master layouts. Fill <code>{{slots}}</code>, summarize &gt;5,000-row sheets in chunks, and catch formula errors or slide overlaps via PNG audits.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="matrix" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>6-app capability parity</h2>
+          <p>One consistent targeting, preview, and safety model across Microsoft Office (COM STA) and LibreOffice (local loopback UNO).</p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="parity-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>Microsoft Office (2019+)</th>
+                <th>LibreOffice (26.8+)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Applications covered</td>
+                <td>Word, Excel, PowerPoint</td>
+                <td>Writer, Calc, Impress</td>
+              </tr>
+              <tr>
+                <td>Headless background &amp; visible attach</td>
+                <td>Word, Excel, PowerPoint (<code>open_document</code> / <code>open_visible</code>)</td>
+                <td>Writer, Calc, Impress (<code>127.0.0.1</code> UNO port 2002 / 2003)</td>
+              </tr>
+              <tr>
+                <td>Preview diffs &amp; SHA-256 conflict checks</td>
+                <td>Yes (<code>prepare_changes</code> → <code>apply_changes</code>)</td>
+                <td>Yes (<code>prepare_changes</code> → <code>apply_changes</code>)</td>
+              </tr>
+              <tr>
+                <td>Template slots &amp; inbuilt themes</td>
+                <td>Word <code>{{slot}}</code> &amp; <code>ContentControls</code>, Excel <code>NamedRanges</code>, PowerPoint <code>.thmx</code>/<code>.potx</code></td>
+                <td>Writer, Calc <code>NamedRanges</code>, Impress <code>.otp</code></td>
+              </tr>
+              <tr>
+                <td>Model &amp; page layout audits</td>
+                <td>Excel <code>audit_workbook</code>; Word &amp; Excel PDF → PNG <code>audit_page_layout</code></td>
+                <td>Calc <code>audit_workbook</code>; Writer &amp; Calc PDF → PNG <code>audit_page_layout</code></td>
+              </tr>
+              <tr>
+                <td>Slide visuals &amp; auto-fix coordinates</td>
+                <td>PowerPoint PNG export, contrast check &amp; <code>suggested_fixes</code></td>
+                <td>Impress PNG export, contrast check &amp; <code>suggested_fixes</code></td>
+              </tr>
+              <tr>
+                <td>Comments, Track Changes &amp; PivotTables</td>
+                <td>Word Track Changes accept/reject; Excel PivotTables &amp; conditional rules</td>
+                <td>Writer accept/reject all tracked changes; Calc DataPilot pivots &amp; rules</td>
+              </tr>
+              <tr>
+                <td>Safe undo</td>
+                <td>Word <code>UndoRecord</code>; Excel &amp; PowerPoint pre-mutation snapshots</td>
+                <td>Writer, Calc, Impress <code>XUndoManager</code> + fingerprint guards</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tools" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>53 tools, 5 prompts &amp; 2 resources</h2>
+          <p>Search every Pydantic-validated MCP tool exposed by the server, or filter by workflow stage.</p>
+        </div>
+
+        <div class="tools-controls">
+          <input id="tool-search" type="search" placeholder="Filter tools by name or description (e.g., template, chart, undo, audit)..." aria-label="Search MCP tools" />
+          <div class="filter-pills" id="category-filters" role="group" aria-label="Filter by category"></div>
+        </div>
+
+        <p class="tools-count" id="tools-count">Loading 53 tools...</p>
+        <div class="tools-grid" id="tools-grid"></div>
+
+        <div class="primitives-row">
+          <div class="primitive-box">
+            <h3>5 Built-in Workflow Prompts</h3>
+            <ul id="prompts-list" class="primitive-list"></ul>
+          </div>
+          <div class="primitive-box">
+            <h3>2 Read-Only Capability Resources</h3>
+            <ul id="resources-list" class="primitive-list"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="safety" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Local security &amp; privacy boundaries</h2>
+          <p>Designed for real work files without unprompted external access or silent UI bypassing.</p>
+        </div>
+
+        <div class="safety-grid">
+          <div class="safety-item">
+            <h3>Path allowlists</h3>
+            <p>All file tools canonicalize paths, block <code>..</code> traversal, UNC network shares, alternate data streams, and remote URLs, and default to your <code>Documents</code> folder unless configured via <code>OFFICE_MCP_ALLOWED_DIRS</code>.</p>
+          </div>
+          <div class="safety-item">
+            <h3>No dialog or Protected View bypass</h3>
+            <p>Protected View files stay read-only (returning <code>PROTECTED_VIEW</code> on edits) until saved via <code>save_as</code>. Blocking modal prompts are inspected read-only with <code>inspect_dialog</code> and never auto-clicked.</p>
+          </div>
+          <div class="safety-item">
+            <h3>Strict local transport</h3>
+            <p>Communicates only over local <code>stdio</code> (with LibreOffice UNO bound strictly to <code>127.0.0.1</code> loopback). Any document content returned in tool responses goes only to your chosen MCP client’s model provider.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo.png" alt="" width="24" height="24" />
+        <span>OfficePilot MCP · MIT License</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/vijay-ps/OfficePilot-MCP" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://pypi.org/project/officepilot-mcp/" target="_blank" rel="noopener">PyPI</a>
+        <a href="https://glama.ai/mcp/servers/vijay-ps/OfficePilot-MCP" target="_blank" rel="noopener">Glama</a>
+        <a href="https://github.com/vijay-ps/OfficePilot-MCP/blob/main/docs/TOOLS.md" target="_blank" rel="noopener">Docs</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
