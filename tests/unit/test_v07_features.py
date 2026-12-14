@@ -108,3 +108,70 @@ def test_doctor_and_init_cli_helpers() -> None:
             assert "officepilot-mcp" in cfg["command"]
         else:
             assert "officepilot-mcp" in cfg["snippet"]
+
+
+def test_headless_deck_defaults_to_builtin_template_and_rejects_ai_images(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+    from office_mcp import builtin_assets
+    from office_mcp.contracts import AppName, ErrorCode, OfficeOperationError, OpenDocumentInput, Suite
+    from office_mcp.safety import PathPolicy
+    from office_mcp.server import OfficeMCPService
+
+    fake_thmx = tmp_path / "Ion Boardroom.thmx"
+    fake_thmx.write_bytes(b"theme")
+    monkeypatch.setattr(
+        builtin_assets,
+        "discover_builtin_templates",
+        lambda suite=None, app=None: [
+            {"name": "Office Theme", "suite": "microsoft", "kind": "theme", "extension": ".thmx", "path": str(tmp_path / "Office.thmx")},
+            {"name": "Ion Boardroom", "suite": "microsoft", "kind": "theme", "extension": ".thmx", "path": str(fake_thmx)},
+        ]
+        if suite in (None, Suite.MICROSOFT)
+        else [],
+    )
+    picked = builtin_assets.select_default_builtin_template(Suite.MICROSOFT, AppName.POWERPOINT)
+    assert picked is not None and picked["name"] == "Ion Boardroom"
+    assert builtin_assets.select_default_builtin_template(Suite.MICROSOFT, AppName.WORD) is None
+
+    svc = OfficeMCPService(PathPolicy([tmp_path]))
+    ai_img = tmp_path / "ai_generated_slide_bg.png"
+    ai_img.write_bytes(b"png")
+    with pytest.raises(OfficeOperationError) as exc:
+        svc._validate_user_image_path(str(ai_img))
+    assert exc.value.code == ErrorCode.UNSUPPORTED_CAPABILITY
+
+    real_logo = tmp_path / "company_logo.png"
+    real_logo.write_bytes(b"png")
+    assert svc._validate_user_image_path(str(real_logo)) == str(real_logo.resolve())
+
+    # Stub PowerPoint adapter to verify headless open_document applies default built-in template and returns layouts
+    calls: list[tuple[str, Any]] = []
+
+    class _FakePpt:
+        suite = Suite.MICROSOFT
+        app = AppName.POWERPOINT
+
+        def open_visible(self, path, headed=True):
+            calls.append(("open_visible", headed))
+            return (
+                {"suite": Suite.MICROSOFT, "app": AppName.POWERPOINT, "title": "Pres1", "version": "16.0", "headed": headed},
+                "powerpoint:-1:Pres1",
+            )
+
+        def apply_builtin_template(self, target, doc_key, template_path):
+            calls.append(("apply_builtin_template", Path(template_path).name))
+            return {"applied_theme": "Ion Boardroom", "template_path": template_path, "verified": True}
+
+        def get_builtin_layout_info(self, target, doc_key):
+            return {"active_theme": "Ion Boardroom", "slide_layouts": [{"index": 1, "name": "Title Slide", "slug": "title_slide"}]}
+
+    svc.adapters[AppName.POWERPOINT] = _FakePpt()
+    res = svc.open_document(OpenDocumentInput(suite=Suite.MICROSOFT, app=AppName.POWERPOINT))
+    assert res["ok"] is True
+    assert res["data"]["headed"] is False
+    assert res["data"]["builtin_template"] == "Ion Boardroom"
+    assert res["data"]["target_layouts_and_theme"]["slide_layouts"][0]["slug"] == "title_slide"
+    assert ("apply_builtin_template", "Ion Boardroom.thmx") in calls
+
+    res_blank = svc.open_document(OpenDocumentInput(suite=Suite.MICROSOFT, app=AppName.POWERPOINT, builtin_template="none"))
+    assert res_blank["data"]["builtin_template"] is None

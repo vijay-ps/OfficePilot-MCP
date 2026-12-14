@@ -165,7 +165,13 @@ class OpenVisibleInput(StrictInput):
     app: AppName
     path: str | None = Field(default=None, description="Optional local file path inside permitted folders")
     headed: bool = Field(default=True, description="True for visible desktop window; false for headless background processing")
-    builtin_template: str | None = Field(default=None, description="Optional inbuilt Office/LibreOffice theme or template name from list_builtin_templates")
+    builtin_template: str | None = Field(
+        default=None,
+        description=(
+            "Inbuilt Office/LibreOffice theme or template name from list_builtin_templates "
+            "(new PowerPoint/Impress decks automatically apply an installed inbuilt template unless 'none' is passed)"
+        ),
+    )
 
 
 class OpenDocumentInput(StrictInput):
@@ -173,7 +179,13 @@ class OpenDocumentInput(StrictInput):
     app: AppName
     path: str | None = Field(default=None, description="Optional local file path inside permitted folders")
     headed: bool = Field(default=False, description="Defaults to false (headless); set true only when visible desktop UI is intended")
-    builtin_template: str | None = Field(default=None, description="Optional inbuilt Office/LibreOffice theme or template name from list_builtin_templates")
+    builtin_template: str | None = Field(
+        default=None,
+        description=(
+            "Inbuilt Office/LibreOffice theme or template name from list_builtin_templates "
+            "(new PowerPoint/Impress decks automatically apply an installed inbuilt template unless 'none' is passed)"
+        ),
+    )
 
 
 class InspectTargetInput(StrictInput):

@@ -138,7 +138,11 @@ class PowerPointAdapter:
                                 return self._build_info(None, hid, False, app_obj, pres, headed=False), self._doc_key(hid, pres)
                         except Exception:
                             continue
-                    pres = app_obj.Presentations.Open(resolved, WithWindow=0)
+                    pres = (
+                        app_obj.Presentations.Open(resolved, 0, -1, 0)
+                        if Path(resolved).suffix.lower() == ".potx"
+                        else app_obj.Presentations.Open(resolved, WithWindow=0)
+                    )
                 else:
                     pres = app_obj.Presentations.Add(WithWindow=0)
                 return self._build_info(None, hid, False, app_obj, pres, headed=False), self._doc_key(hid, pres)
@@ -160,7 +164,11 @@ class PowerPointAdapter:
                             return self._build_info(hwnd, pid, True, app_obj, pres, headed=True), self._doc_key(pid, pres)
                     except Exception:
                         continue
-                pres = app_obj.Presentations.Open(resolved, WithWindow=-1)
+                pres = (
+                    app_obj.Presentations.Open(resolved, 0, -1, -1)
+                    if Path(resolved).suffix.lower() == ".potx"
+                    else app_obj.Presentations.Open(resolved, WithWindow=-1)
+                )
             else:
                 pres = app_obj.Presentations.Add(WithWindow=-1)
             if not hwnd:

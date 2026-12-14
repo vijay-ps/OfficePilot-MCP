@@ -1,5 +1,12 @@
 # Changelog
 
+## `0.7.2`
+
+- **Built-In Template Enforcement (Headless & Live):** `open_document` and `open_visible` now automatically select and apply an installed built-in PowerPoint (`.thmx`/`.potx`) or LibreOffice Impress (`.otp`) template when creating a new deck without an explicit `builtin_template` (pass `builtin_template="none"` to opt out), and return `target_layouts_and_theme` (`active_theme` and `slide_layouts`) immediately on open.
+- **Full `.potx` Template Opening:** `PowerPointAdapter.open_visible` opens `.potx` templates as new untitled decks (`Untitled=-1`) in both headless and visible mode so slide masters and starter layouts load intact.
+- **Native Asset & Image Guardrails:** Strengthened tool/field descriptions across presentation and image tools (`open_document`, `open_visible`, `manage_slide`, `insert_image`, `insert_slide_image`, `insert_slide_shape`) and rejected synthetic/AI-generated image paths in `_validate_user_image_path`.
+- **README & Marketplace Assets:** Added live Calc → Writer → Impress side-by-side demo GIF (`docs/assets/demo.gif`) and `400×400` project icon (`docs/assets/logo.png`).
+
 ## `0.7.1`
 
 - **Python 3.11 Compatibility Fix:** Removed backslash inside an f-string expression in `server.py` (`prompt_exec_weekly_report`) so Python 3.11 syntax compilation and `Windows CI` pass alongside Python 3.12 and 3.13.

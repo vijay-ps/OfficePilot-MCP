@@ -155,6 +155,47 @@ def resolve_builtin_template(
     )
 
 
+_PREFERRED_DEFAULT_TEMPLATES: dict[tuple[Suite, AppName], tuple[str, ...]] = {
+    (Suite.MICROSOFT, AppName.POWERPOINT): (
+        "Ion Boardroom",
+        "Facet",
+        "Integral",
+        "Gallery",
+        "Ion",
+        "Slice",
+        "Wisp",
+        "Organic",
+        "Pitchbook",
+    ),
+    (Suite.LIBREOFFICE, AppName.IMPRESS): (
+        "Blue Curve",
+        "Focus",
+        "Grey Elegant",
+        "Blueprint Plans",
+        "Metropolis",
+        "Midnightblue",
+    ),
+}
+
+
+def select_default_builtin_template(suite: Suite, app: AppName) -> dict[str, Any] | None:
+    """Pick a clean non-blank built-in template/theme for new decks when none was specified."""
+    if app not in (AppName.POWERPOINT, AppName.IMPRESS):
+        return None
+    candidates = discover_builtin_templates(suite=suite, app=app)
+    if not candidates:
+        return None
+    by_name = {item["name"].lower(): item for item in candidates}
+    for pref in _PREFERRED_DEFAULT_TEMPLATES.get((suite, app), ()):
+        hit = by_name.get(pref.lower())
+        if hit is not None:
+            return hit
+    for item in candidates:
+        if item["name"].lower() != "office theme":
+            return item
+    return candidates[0]
+
+
 def discover_installed_fonts(limit: int = 80) -> list[str]:
     """Return installed Windows font family names from the system font registry."""
     if sys.platform != "win32":

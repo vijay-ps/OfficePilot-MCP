@@ -1,6 +1,6 @@
 [project]
 name = "officepilot-mcp"
-version = "0.7.1"
+version = "0.7.2"
 description = "OfficePilot MCP — local Windows MCP server for Microsoft Office and LibreOffice documents (headless default or live visible)"
 readme = "README.md"
 license = "MIT"

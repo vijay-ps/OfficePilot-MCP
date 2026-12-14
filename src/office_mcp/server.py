@@ -19,7 +19,12 @@ from office_mcp.adapters.lo_bridge import get_lo_bridge
 from office_mcp.adapters.mso_excel import ExcelAdapter
 from office_mcp.adapters.mso_powerpoint import PowerPointAdapter
 from office_mcp.adapters.mso_word import WordAdapter
-from office_mcp.builtin_assets import discover_builtin_templates, discover_installed_fonts, resolve_builtin_template
+from office_mcp.builtin_assets import (
+    discover_builtin_templates,
+    discover_installed_fonts,
+    resolve_builtin_template,
+    select_default_builtin_template,
+)
 from office_mcp.capabilities import get_app_capabilities
 from office_mcp.cli_tools import build_client_config, collect_doctor_report
 from office_mcp.contracts import (
@@ -246,19 +251,36 @@ class OfficeMCPService:
             if path:
                 resolved_path = str(self.path_policy.validate_local_path(path, must_exist=True))
             tpl_meta: dict[str, Any] | None = None
-            if builtin_template:
+            raw_tpl = builtin_template.strip().lower() if builtin_template else ""
+            if raw_tpl in ("none", "blank"):
+                tpl_meta = None
+            elif builtin_template:
                 tpl_meta = resolve_builtin_template(builtin_template, suite=suite, app=app)
-                if suite == Suite.LIBREOFFICE and resolved_path is None:
-                    resolved_path = tpl_meta["path"]
+            elif resolved_path is None and app in (AppName.POWERPOINT, AppName.IMPRESS):
+                tpl_meta = select_default_builtin_template(suite, app)
+            if tpl_meta and resolved_path is None and (
+                suite == Suite.LIBREOFFICE or tpl_meta.get("extension") in (".potx", ".dotx", ".xltx")
+            ):
+                resolved_path = tpl_meta["path"]
             with self.queues.serialize(f"{suite.value}:{app.value}"):
                 info_dict, doc_key = adapter.open_visible(resolved_path, headed=headed)
             t_info = self.registry.register_or_update(info_dict, doc_key)
             applied_tpl: str | None = None
-            if tpl_meta and suite == Suite.MICROSOFT:
+            if tpl_meta and suite == Suite.MICROSOFT and tpl_meta.get("extension") == ".thmx":
                 with self.queues.serialize(f"{suite.value}:{app.value}"):
                     res = adapter.apply_builtin_template(t_info, doc_key, tpl_meta["path"])
                 applied_tpl = res.get("applied_theme", tpl_meta["name"])
-            return ok_response(target=t_info, data={"opened": True, "headed": headed, "builtin_template": applied_tpl or (tpl_meta["name"] if tpl_meta else None)})
+            resp_data: dict[str, Any] = {
+                "opened": True,
+                "headed": headed,
+                "builtin_template": applied_tpl or (tpl_meta["name"] if tpl_meta else None),
+            }
+            if hasattr(adapter, "get_builtin_layout_info"):
+                try:
+                    resp_data["target_layouts_and_theme"] = adapter.get_builtin_layout_info(t_info, doc_key)
+                except Exception:
+                    pass
+            return ok_response(target=t_info, data=resp_data)
 
         return self._run_guarded(op_name, _do)
 
@@ -467,8 +489,21 @@ class OfficeMCPService:
             repeat_header_row=p.repeat_header_row,
         )
 
+    _SYNTHETIC_IMAGE_MARKERS = ("ai_generated", "dalle", "midjourney", "imagen", "nano_banana")
+
+    def _validate_user_image_path(self, local_path: str) -> str:
+        resolved = self.path_policy.validate_local_path(local_path, must_exist=True)
+        stem_low = resolved.stem.lower()
+        if any(marker in stem_low for marker in self._SYNTHETIC_IMAGE_MARKERS):
+            raise OfficeOperationError(
+                ErrorCode.UNSUPPORTED_CAPABILITY,
+                f"Refusing synthetic/AI-generated image '{resolved.name}'.",
+                recovery_hint="Use inbuilt PowerPoint/Impress templates (list_builtin_templates, manage_slide layout=...) and native charts (insert_slide_chart / create_chart) instead.",
+            )
+        return str(resolved)
+
     def insert_image(self, p: InsertImageInput) -> dict[str, Any]:
-        resolved = str(self.path_policy.validate_local_path(p.local_path, must_exist=True))
+        resolved = self._validate_user_image_path(p.local_path)
         return self._call_app_method(
             "insert_image",
             p.target_id,
@@ -681,7 +716,7 @@ class OfficeMCPService:
         )
 
     def insert_slide_image(self, p: InsertSlideImageInput) -> dict[str, Any]:
-        resolved = str(self.path_policy.validate_local_path(p.local_path, must_exist=True))
+        resolved = self._validate_user_image_path(p.local_path)
         return self._call_app_method(
             "insert_slide_image",
             p.target_id,
@@ -1080,13 +1115,13 @@ def attach_target(params: TargetOnlyInput) -> str:
 
 @mcp.tool(name="open_document", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def open_document(params: OpenDocumentInput) -> str:
-    """Open a local file or new document headless by default; pass headed=true for a visible desktop window."""
+    """Open a local file or create a new document headless by default (pass headed=true for visible desktop). New decks automatically load an inbuilt PowerPoint/Impress template and return its slide layouts."""
     return _json(_service.open_document(params))
 
 
 @mcp.tool(name="open_visible", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def open_visible(params: OpenVisibleInput) -> str:
-    """Open an allowed local file or new blank document visibly (or pass headed=false for headless)."""
+    """Open an allowed local file or new document visibly (or pass headed=false for headless). New decks automatically load an inbuilt PowerPoint/Impress template and return its slide layouts."""
     return _json(_service.open_visible(params))
 
 
@@ -1158,7 +1193,7 @@ def insert_table(params: InsertTableInput) -> str:
 
 @mcp.tool(name="insert_image", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def insert_image(params: InsertImageInput) -> str:
-    """Insert a local image from a permitted folder into Word or Writer."""
+    """Insert an existing user-provided local photo/logo into Word or Writer (never use for AI-generated charts or graphics)."""
     return _json(_service.insert_image(params))
 
 
@@ -1218,7 +1253,7 @@ def list_slides(params: ListSlidesInput) -> str:
 
 @mcp.tool(name="manage_slide", annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
 def manage_slide(params: ManageSlideInput) -> str:
-    """Add, duplicate, reorder, or delete slides by stable slide_id in PowerPoint or Impress."""
+    """Add (using inbuilt template CustomLayouts via layout='title_slide'|'title_and_content'|'two_content'|...), duplicate, reorder, or delete slides by stable slide_id."""
     return _json(_service.manage_slide(params))
 
 
@@ -1236,13 +1271,13 @@ def format_shape(params: FormatShapeInput) -> str:
 
 @mcp.tool(name="insert_slide_image", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def insert_slide_image(params: InsertSlideImageInput) -> str:
-    """Insert an allowed local image onto a slide."""
+    """Insert an existing user-provided local photo/logo onto a slide (never insert AI-generated images, fake slide backgrounds, or matplotlib/Pillow charts—use inbuilt templates and insert_slide_chart)."""
     return _json(_service.insert_slide_image(params))
 
 
 @mcp.tool(name="insert_slide_shape", annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def insert_slide_shape(params: InsertSlideShapeInput) -> str:
-    """Insert a typed shape or textbox onto a slide."""
+    """Insert a typed shape or textbox onto a slide (prefer editing inbuilt template layout placeholders via manage_slide + edit_slide_text rather than hand-drawing slide backgrounds)."""
     return _json(_service.insert_slide_shape(params))
 
 
